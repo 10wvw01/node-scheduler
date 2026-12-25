@@ -1,0 +1,15 @@
+# node-scheduler V1.0
+
+从 [Pheromone-mini V1.5.0](https://github.com/10wvw01/Pheromone-mini/tree/e5f662eb99742148158d8026b299b164f43853a9) 拆分。适用于 Linux amd64、Go 1.24.13、CGO 和 gcc。
+
+## 构建与部署
+
+在仓库根目录运行 make build、make vet、make test。测试需要 UDS 和 memfd。common 是嵌套 Go Module，包含 app 解析、共享模型、IPC、资源契约及配置。各模块通过 go.mod 固定版本。完整三仓部署见 [business](https://github.com/10wvw01/business)。
+
+## 组件边界
+
+- cmd/node-scheduler 只读取 config/app.json 的部署副本，不挂载 SO。保留调度、资源账本、任务结算、Owner 保留和释放、消息路由。
+- pkg/runtime 随业务进程编译。runtime.Run(ctx, actor) 负责进程注册、资源上报、本地准入、队列、Worker、插件加载和 Actor 回调。业务函数签名见 pkg/taskapi。
+- Node 通过 NODE_HELLO 返回所需函数清单。单个 Runtime 逐项验证 SO、导出符号及签名，在 REGISTER_RUNTIME 中按原顺序上报清单及 SHA-256。缺项或同一 SO 摘要冲突会被拒绝。摘要用于版本一致性，部署目录和 IPC 参与方必须可信。
+- MESSAGE_DELIVER 只传路由、构造函数元数据、事件和引用。无论 attach_objs 取值如何，Node 都在通知 ACK 前保留对象，Runtime 在去重后调用 MessageBuilder，再按 attach_objs 决定是否把引用传给 Actor。构造失败通过消息 ACK 反馈，事件 ACK 不代表业务已完成。
+- 修改配置或插件后需整组重新部署。只在 Runtime 中加载可信插件。Node 与 Pool 共用同一份 app.json。
