@@ -15,6 +15,8 @@ P --> C[Callback]
 C --> A
 ```
 
+*业务请求每经过一个节点都保留原始 Source，结果沿这个地址返回发起进程。*
+
 Source.Node 由节点标识与启动代次组成。RuntimeID 和 ProcessID 唯一确定来源实例。Origin 可以在下一次事件创建新任务时改变，Source 保持不变。
 
 ## 8.2–8.3 本地与跨节点回调
@@ -29,6 +31,8 @@ N->>N: 匹配 messages 并生成 MessageID
 N->>R: MESSAGE_DELIVER
 R-->>N: MessageAck
 ```
+
+*结果在来源节点产生时，调度器直接向本地 Runtime 投递消息。*
 
 ```mermaid
 sequenceDiagram
@@ -46,6 +50,8 @@ R-->>A: MessageAck
 A-->>C: MessageAck
 ```
 
+*结果在 C 产生时，C 把引用送回 A，由 A 的构造器和业务 Actor 分别读取。*
+
 ## 8.4–8.5 构造、投递与确认
 
 ```mermaid
@@ -61,6 +67,8 @@ N --> O
 O --> K[Completed 后缓存 ACK]
 ```
 
+*构造器始终可以读引用。attach_objs 只控制业务 Actor 最终能否收到引用。*
+
 ```mermaid
 stateDiagram-v2
 [*] --> Received
@@ -73,5 +81,7 @@ Delivered --> Failed: 回调异常
 Failed --> Cached
 Cached --> [*]
 ```
+
+*同一 MessageID 的重复请求复用处理结果，避免反复调用业务回调。*
 
 来源身份过期返回 SOURCE_GONE。构造失败 MESSAGE_BUILD_FAILED，构造器 panic 为 BUILDER_PANIC，业务 panic 为 ACTOR_PANIC。失败也缓存结果。沿用单进程 10 分钟、10000 项缓存，超窗或重启不保证重复抑制。ACK 超时记未确认，不重写结果。
