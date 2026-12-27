@@ -106,3 +106,29 @@ Origin 是创建本次 Task 的节点，Source 跨后续事件保持原业务地
 | MessageAck | message_id, code |
 
 task_id、attempt_id、message_id、request_id 各自使用不同 UUID。去重状态按实例维护。TaskStatus 的 ACCEPTED、SUCCEEDED、FAILED 只能向终态推进。同一报告者按 revision 去旧。节点成员按 node_id 索引，资源报告只允许当前 epoch 覆盖。
+
+## cluster.json 配置示例
+
+```json
+{
+  "node_id": "node-a",
+  "actor": {"provider":"protoactor","listen":"0.0.0.0:8090","advertise_addr":"10.0.0.1:8090"},
+  "discovery": {
+    "mode":"auto",
+    "seed_nodes":["10.0.0.1:8090","10.0.0.2:8090"],
+    "peers":[],
+    "sync_interval_ms":5000,
+    "offline_timeout_ms":10000
+  },
+  "resource":{"broadcast_interval_ms":1000,"expire_timeout_ms":3000},
+  "scheduling":{"cpu_threshold":0.1,"memory_threshold":0.1,"max_hops":0,"remote_dispatch_timeout_ms":500}
+}
+```
+
+static 的 peers 为带 node_id、actor_address 的对象数组。每节点公布可达且唯一地址，禁止通配地址作为公布地址。阈值取 [0,1)，时间配置为正，广播间隔 < 过期时间 < 离线时间。max_hops 为非负整数。种子模式首节点可只配置自身。
+
+## 摘要与本地绑定
+
+config_digest 为 app.json 原始字节的 SHA-256 小写十六进制。manifest_digest 按 functions 再 messages 的配置顺序生成。每项以 so_name、func_name、builder（0 或 1）、SO 文件 SHA-256 小写十六进制四列组成，制表符分隔，每行含 LF 结尾。拒绝带制表或换行的名称，对拼接后的 UTF-8 字节计算 SHA-256 小写十六进制。Runtime 上报原始清单，Scheduler 按清单重算。
+
+V2.0 本地 TaskEnvelope 增加 source，MessageWire 通过 EventDTO.source 传递。Runtime 在调用插件前以来源绑定 SDK，旧业务 Pid 仅作兼容。回调目的进程必须匹配完整 SourceContext。跨节点使用配置的可信对端及双向认证，地址发现不授予调度权限。
