@@ -64,6 +64,8 @@ B->>A: Task.Accepted 或 Task.Completed
 A-->>B: StatusAck
 ```
 
+*HandoffAck 确认接管，后续状态分别说明任务已入队还是已结束。*
+
 所有远端请求用 [模型表](models.md) 中的类型与字段序号，除注明可空值外必填。kind 取接口表的完整名称，响应使用相应响应类型名。Send 不建立确认定时器。远程任务默认 500 ms，其他请求采用调用方 context 的截止。禁止阻塞信箱等待网络。请求 ID 冲突、非法载荷与过期目标分别返回 INVALID_REQUEST、INVALID_PAYLOAD、STALE_TARGET。
 
 | 本地请求方向 | 必填载荷 → 响应 | 失败与并发 |
