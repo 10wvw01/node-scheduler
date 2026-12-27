@@ -1,8 +1,6 @@
-# node-scheduler V2.0 接口契约
+# node-scheduler V2.0 · 接口契约
 
-[详细设计](design.md) · [接口契约](interfaces.md) · [数据结构定义](models.md)
-
-设计基线为 main 的 0086b643。本文描述 V2.0 目标行为，现有 V1.0 程序尚未实现。
+[本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
 ## Actor 适配层
 
@@ -51,3 +49,44 @@ type ActorTransport interface {
 | 本地下发 / TASK_RESOLVE | TaskEnvelope / TaskID → DispatchResult | 保留原有运行时准入。目标 RuntimeIdentity 和本地接收截止由执行节点生成，跨节点不得透传本地单调时间 |
 
 Pool 的订阅和 ACK 见 [数据池接口](https://github.com/10wvw01/data-pool/blob/feature/v2.0/docs/v2.0/interfaces.md)。业务回调 ACK 仅确认消息处理，不能替代 Task.Completed。
+## 交互时限和并发约束
+
+```mermaid
+sequenceDiagram
+participant A as 原节点
+participant B as 接管节点
+participant R as 执行进程
+A->>B: Task.Handoff
+B-->>A: HandoffAck
+B->>R: TaskEnvelope
+R-->>B: DispatchResult
+B->>A: Task.Accepted 或 Task.Completed
+A-->>B: StatusAck
+```
+
+所有远端请求用 [模型表](models.md) 中的类型与字段序号，除注明可空值外必填。kind 取接口表的完整名称，响应使用相应响应类型名。Send 不建立确认定时器。远程任务默认 500 ms，其他请求采用调用方 context 的截止。禁止阻塞信箱等待网络。请求 ID 冲突、非法载荷与过期目标分别返回 INVALID_REQUEST、INVALID_PAYLOAD、STALE_TARGET。
+
+| 本地请求方向 | 必填载荷 → 响应 | 失败与并发 |
+|---|---|---|
+| Runtime → Node，NODE_HELLO | 应用 → 配置摘要、SchedulerEpoch、Required | 尚未就绪时等待，不加载未知应用 |
+| Runtime → Node，REGISTER_RUNTIME | 端点、实例、平台、工作者数、队列容量、能力清单 → RuntimeIdentity、report_interval_ns | 缺能力拒绝，陈旧身份不覆盖当前记录 |
+| Runtime → Node，RESOURCE_REPORT | 身份、序号、组及父组、毫核、字节、队列、任务修订 → 处理结果 | 100 ms 一次，旧样本不覆盖新值 |
+| Node → Runtime，任务下发 | TaskID、目标、来源、函数、摘要、引用、需求、截止 → DispatchResult | 本地等 100 ms，准入窗口 500 ms，未知进入查询 |
+| Node → Runtime，TASK_RESOLVE | TaskID、目标 → 最近 DispatchResult | 仅查原实例，未找到不直接重发 |
+| Runtime → Node，TASK_STATUS | 身份、TaskID、修订、终态、错误码 → 处理结果 | 修订单调，重复终态不重复结算 |
+| Node → Runtime，MESSAGE_DELIVER | MessageWire → MessageAck | 按 MessageID 合并并发重复，详见 [消息路由](07-message.md) |
+
+## 使用示例
+
+```go
+// req 为适配层封装的 Task.Handoff 请求
+dst := Address{NodeID: "node-b", ActorName: "task-actor"}
+reply, err := transport.Request(ctx, dst, req)
+if err != nil {
+    // 调用 Task.Resolve，保持 TaskID 和 AttemptID
+    return resolveOriginalAttempt(dst, req)
+}
+return mergeHandoffAck(reply)
+```
+
+发现、触发、调度和回调示例依次见 [注册时序](02-discovery.md)、[事件扇出](03-trigger.md)、[任务状态](06-task-lifecycle.md)、[回调](07-message.md)。
