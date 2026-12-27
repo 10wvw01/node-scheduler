@@ -18,6 +18,8 @@ Run --> Adapter[业务消息 Adapter]
 Adapter --> Loader
 ```
 
+*Runtime 在业务进程内管理插件、资源采集和 Worker，按任务绑定 DataSDK。*
+
 ```mermaid
 sequenceDiagram
 participant R as Runtime
@@ -33,6 +35,8 @@ R->>N: REGISTER_RUNTIME
 N-->>R: RuntimeIdentity 和采样周期
 ```
 
+*Runtime 根据调度器返回的清单校验全部函数，注册成功后取得进程身份。*
+
 ```mermaid
 flowchart TD
 A[清单条目] --> B{安全文件名与常规文件}
@@ -43,6 +47,8 @@ E -->|是| F[记录能力与摘要]
 B -->|否| X[拒绝注册]
 E -->|否| X
 ```
+
+*加载器先检查文件和平台，再核对导出函数签名。任一项失败都会阻止注册。*
 
 读取或加载任一条失败则不就绪。全量清单包括 messages 的构造器，Scheduler 仅核对元数据。
 
@@ -63,6 +69,8 @@ Q --> W1[Worker 1]
 Q --> W2[Worker n]
 ```
 
+*已有 TaskID 直接返回原接收结果。新任务通过二次准入后才进入有界队列。*
+
 进程接收窗口取本地限制与全局剩余预算较小值。入队和已接受记录同时可见后回复。并行 Worker 不共享可变来源或输入缓存。队列满不阻塞发送端。
 
 ## 9.7–9.8 函数执行与状态反馈
@@ -82,5 +90,7 @@ W-->>R: error 或 nil
 R->>N: TASK_STATUS 终态及 revision
 R->>N: 下一轮资源报告反映释放
 ```
+
+*Worker 用原始来源绑定 SDK。函数返回后，Runtime 依次报告任务终态和资源变化。*
 
 执行错误和 panic 均进入失败终态。终态与采样乱序时按身份、任务和修订合并。Runtime 退出停止新准入，排空队列后注销。
