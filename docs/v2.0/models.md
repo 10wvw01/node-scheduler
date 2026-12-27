@@ -1,8 +1,6 @@
-# node-scheduler V2.0 数据结构定义
+# node-scheduler V2.0 · 数据结构定义
 
-[详细设计](design.md) · [接口契约](interfaces.md) · [数据结构定义](models.md)
-
-设计基线为 main 的 0086b643。本文描述 V2.0 目标行为，现有 V1.0 程序尚未实现。
+[本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
 ## 三仓共享定义
 
@@ -107,28 +105,68 @@ Origin 是创建本次 Task 的节点，Source 跨后续事件保持原业务地
 
 task_id、attempt_id、message_id、request_id 各自使用不同 UUID。去重状态按实例维护。TaskStatus 的 ACCEPTED、SUCCEEDED、FAILED 只能向终态推进。同一报告者按 revision 去旧。节点成员按 node_id 索引，资源报告只允许当前 epoch 覆盖。
 
-## cluster.json 配置示例
+## 结构关系和本地视图
 
-```json
-{
-  "node_id": "node-a",
-  "actor": {"provider":"protoactor","listen":"0.0.0.0:8090","advertise_addr":"10.0.0.1:8090"},
-  "discovery": {
-    "mode":"auto",
-    "seed_nodes":["10.0.0.1:8090","10.0.0.2:8090"],
-    "peers":[],
-    "sync_interval_ms":5000,
-    "offline_timeout_ms":10000
-  },
-  "resource":{"broadcast_interval_ms":1000,"expire_timeout_ms":3000},
-  "scheduling":{"cpu_threshold":0.1,"memory_threshold":0.1,"max_hops":0,"remote_dispatch_timeout_ms":500}
-}
+```mermaid
+classDiagram
+EventDTO --> ObjRef
+EventDTO --> SourceContext
+TaskInstance --> FunctionDefinition
+TaskInstance --> RemoteTask
+RemoteTask --> RoutingContext
+RemoteTask --> ObjRef
+TaskInstance --> TaskStatus
 ```
 
-static 的 peers 为带 node_id、actor_address 的对象数组。每节点公布可达且唯一地址，禁止通配地址作为公布地址。阈值取 [0,1)，时间配置为正，广播间隔 < 过期时间 < 离线时间。max_hops 为非负整数。种子模式首节点可只配置自身。
+```mermaid
+classDiagram
+NodeMember --> NodeRef
+NodeResourceView --> ResourceReport
+ResourceReport --> NodeRef
+ResourceReport ..> ProcessResourceView : 汇总
+ProcessResourceView --> RuntimeIdentity
+MessageWire --> Callback
+Callback --> EventDTO
+SourceContext ..> RuntimeIdentity : 定位
+```
 
-## 摘要与本地绑定
+```go
+type RuntimeIdentity struct { SchedulerEpoch, RuntimeID, ProcessID string }
+type ProcessResourceView struct {
+    Identity RuntimeIdentity
+    GroupID, ParentGroupID string
+    Total, Available Demand
+    AvailableSlots int
+    Ready bool
+    LastUpdate time.Time
+}
+type TaskInstance struct {
+    Task RemoteTask
+    Target *RuntimeIdentity
+    State string
+    Revision uint64
+}
+type MessageWire struct { AppName string; Callback Callback }
+type MemberHint struct { Node NodeRef; ActorAddress string }
+type MemberHello struct { Member MemberHint; AppName, ConfigDigest, ManifestDigest string }
+type HandoffAck struct { TaskID, AttemptID, State, Code string }
+type ResolveReply struct { Ack HandoffAck; Next *NodeRef; Status *TaskStatus }
+```
 
-config_digest 为 app.json 原始字节的 SHA-256 小写十六进制。manifest_digest 按 functions 再 messages 的配置顺序生成。每项以 so_name、func_name、builder（0 或 1）、SO 文件 SHA-256 小写十六进制四列组成，制表符分隔，每行含 LF 结尾。拒绝带制表或换行的名称，对拼接后的 UTF-8 字节计算 SHA-256 小写十六进制。Runtime 上报原始清单，Scheduler 按清单重算。
+这里给出 V2.0 领域结构。原 TaskInstance.Ref 和 TaskEnvelope 单引用转换改为对 objs 数组检查后逐项复制。没有目标进程时 Target 为 nil。本地任务首次跨节点前分配 AttemptID，节点未转发时无需远程尝试标识。摘要规则见 [配置](configuration.md)。
 
-V2.0 本地 TaskEnvelope 增加 source，MessageWire 通过 EventDTO.source 传递。Runtime 在调用插件前以来源绑定 SDK，旧业务 Pid 仅作兼容。回调目的进程必须匹配完整 SourceContext。跨节点使用配置的可信对端及双向认证，地址发现不授予调度权限。
+| 对象 | 创建与维护 | 消费与回收 |
+|---|---|---|
+| ObjRef / EventDTO | Pool 写成功后创建 | Stager 校验，引用随对象到期 |
+| NodeMember / NodeResourceView | 发现模块握手、资源模块定时更新 | 调度只读，代次变更时替换 |
+| ProcessResourceView | Ledger 读取报告和预占 | Runtime 注销后失效 |
+| TaskInstance / RemoteTask | Stager 创建，调度器维护 | 接管者只改路由和本地目标，结算后按查询窗口回收 |
+| MessageWire | actor 类事件生成 | 来源 Runtime 去重并回 ACK |
+
+## 线上示例
+
+以下是 ResourceReport 的 Protobuf JSON 诊断表示，64 位整数用字符串，实际远端传输为二进制。
+
+```json
+{"node":{"nodeId":"node-b","epoch":"1b8bb0ad-f967-41c1-85a3-c1452fe4402b"},"sequence":"41","total":{"cpuM":"4000","memoryBytes":"4294967296"},"available":{"cpuM":"500","memoryBytes":"536870912"}}
+```
