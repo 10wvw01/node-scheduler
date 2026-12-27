@@ -2,59 +2,93 @@
 
 [本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
-## 7.1–7.3 任务标识、状态与责任
+任务在 A 创建，经 B 转发到 C。A 要知道谁还在负责调度、任务是否已经入队、最后成功还是失败。任务状态记录用来回答这些问题，也防止 A 在没收到回复时把同一个任务再发一次。
+
+## 7.1 哪些信息用来认出同一个任务
+
+| 标识 | A → B → C 时怎样变化 | 用途 |
+|---|---|---|
+| `TaskID` | 全程相同 | 把各节点的记录和最终结果对应起来 |
+| `AttemptID` | A 转 B 用一个，B 转 C 换一个 | 确认是哪一次转发，超时查询时沿用原值 |
+| `request_id` | 每次请求重新生成 | 区分转发请求和后来发出的查询请求 |
+| `Source` | 始终保留原业务进程身份 | 把业务结果送回正确的进程 |
 
 ```mermaid
-classDiagram
-TaskInstance --> RemoteTask
-RemoteTask --> RoutingContext
-RemoteTask --> SourceContext
-RemoteTask --> ObjRef
-RemoteTask --> TaskStatus
+flowchart TD
+T[同一个任务 T] --> A[第一次转发 A 到 B]
+T --> B[第二次转发 B 到 C]
+A --> X[查询 B 是否接手时使用第一次转发的编号]
+B --> Y[查询 C 是否接手时使用第二次转发的编号]
 ```
 
-*转发过程中 TaskID 保持不变，每次转发尝试各有一个 AttemptID。*
+*两次转发共用一个 TaskID。向 B 查询时使用 A 发给 B 的 AttemptID，即使任务后来已经在 C 执行。*
 
-request_id 对应单次网络交互。Origin 跟踪最终结果，当前接管者独占调度权，执行节点持有进程预占。Source 只决定结果送给谁。
+## 7.2 创建任务的节点怎样判断下一步该做什么
+
+下图只画 A 能看到的结果。A 若已把任务交给 B，就不能因为一时没收到执行结果又派给 C。
 
 ```mermaid
-stateDiagram-v2
-[*] --> Staged
-Staged --> Scheduling: 暂存放行
-Scheduling --> Transferring: 本地耗尽
-Transferring --> Scheduling: 明确拒绝后改选
-Transferring --> Delegated: TAKEN
-Scheduling --> Accepted: 本地入队
-Scheduling --> Unknown: 本地超时
-Transferring --> Unknown: 确认超时
-Unknown --> Delegated: 确认接管
-Unknown --> Scheduling: 确认未接管
-Delegated --> Accepted: 远端入队
-Accepted --> Terminal
-Scheduling --> Terminal: 明确失败
-Delegated --> Terminal: 终态先到
-Unknown --> Terminal: 查到终态
-Transferring --> Terminal: 终态先于接管回复
-Terminal --> [*]
+flowchart TD
+A[为已有任务选择可用目标] --> B{本机能接收吗}
+B -->|已入队| W[等待执行结果]
+B -->|没有合适进程| C{还有可转发节点吗}
+C -->|没有| F[记录调度失败]
+C -->|有| D[请求下一节点接管]
+D -->|确认接管| G[等待入队或完成通知]
+D -->|因繁忙明确拒绝| C
+D -->|未收到回复| Q[查询原目标，不能另发]
+B -->|下发结果不明| Q
+Q -->|明确未接收，排除原目标| A
+Q -->|确认接管| G
+Q -->|确认入队| W
+G -->|报告入队| W
+W --> Z[记录一次成功或失败]
+G -->|直接收到最终结果| Z
+Q -->|查到最终结果| Z
 ```
 
-*确认丢失时任务进入 Unknown，随后可通过查询或晚到的终态完成结算。*
+*图中的每条分支都对应 A 的一个动作。只要确认任务已经结束，A 就停止调度和等待，不需要补齐之前的所有回复。*
 
-该图展示跟踪方状态。执行者额外维护排队和运行状态。Terminal 包含 SUCCEEDED 或 FAILED。中转节点保留下一跳，不再独立推进。
+实现中用 `Staged` 表示任务已写入待调度队列，`Scheduling` 表示正在选目标，`Transferring` 表示已发出接管请求。收到确认接管的回复后记为 `Delegated`，进程确认入队后记为 `Accepted`。结果不明时记为 `Unknown`。最终只记录 `SUCCEEDED` 或 `FAILED`。
+
+## 7.3 为什么会先收到执行结果，后收到接管回复
+
+A 把任务发给 B。B 已经接手并发出了确认，但这条消息到达 A 较晚。B 把任务交给 C 后，C 执行得很快，直接把结果发给 A。下面按 **A 收到消息的先后顺序** 展示这个例子。
+
+```mermaid
+sequenceDiagram
+participant A as 创建任务的 A
+participant B as 中转节点 B
+participant C as 执行节点 C
+A->>B: 请接手任务 T
+Note over A,B: B 已发出接管回复，但 A 还没收到
+B->>C: 本机进程忙，请接手任务 T
+C-->>B: 已接手
+C->>C: 本机进程完成任务 T
+C-->>A: Task.Completed 执行成功
+A->>A: 核实任务和报告来源，记录成功
+B-->>A: 此前的 TAKEN 回复现在才到
+A->>A: 保留成功结果，不再调度
+```
+
+*消息到达顺序可能与实际处理顺序不同。B 已先接手，C 才能执行。A 若用迟到的确认覆盖成功结果，就会一直等待一个已经收到的结果。*
+
+A 是任务创建节点（`Origin`），负责记录最终结果。B 保留下一节点的地址供查询。C 负责本机进程的资源预占和释放。业务回调按 `Source` 查找原业务进程，详见[回调设计](07-message.md)。
 
 ## 7.4–7.6 三种确认
 
 ```mermaid
 sequenceDiagram
-participant A as Origin
+participant A as 创建任务的 A
 participant B as 中转
 participant C as 执行节点
 participant R as Runtime
-A->>B: Handoff 尝试一
+A->>B: Task.Handoff 第一次转发
 B-->>A: HandoffAck TAKEN
-B->>C: Handoff 尝试二
+B->>C: Task.Handoff 第二次转发
 C-->>B: HandoffAck TAKEN
-C->>R: 下发并确认入队
+C->>R: 下发到业务进程
+R-->>C: 确认入队
 C->>A: Task.Accepted
 A-->>C: StatusAck
 R-->>C: 函数返回
@@ -64,9 +98,13 @@ A-->>C: StatusAck
 
 *接管逐跳确认，入队与执行终态由 C 直接通知 A，中转节点 B 无需转发终态。*
 
-初始节点生成 TaskID，记录 Origin 和 Source，路径从自身开始。MaxHops=0 配置在创建时解析为已知合格成员数（含自己）减一，最低为零。每次实际接管追加目标并增加一跳。达到上限仍可本地执行。接收方校验路径、上一跳、目标实例及任务定义。已接管后不能把下游失败改报为接管拒绝。
+| 谁回复谁 | 消息 | 确认的事实 |
+|---|---|---|
+| B → A、C → B | `HandoffAck / TAKEN` | 已接手调度，可能尚未选定执行进程 |
+| C → A | `Task.Accepted` | C 的业务进程已将任务放入执行队列 |
+| C → A | `Task.Completed` | 任务已经成功或失败。如果 B 无法继续转发也无法执行，由 B 直接向 A 报告失败 |
 
-A → B → C 时，B 确认接管后 A 仅跟踪，C 入队后直接通知 A。若 B 无候选则 B 直接向 A 报失败。中转节点保留接管记录供查询。明确未接管才可改选。丢 ACK 查询同一实例，查询不明或实例重启时保留 UNKNOWN，不据此重发。终态先到时禁止后续 Accepted 覆盖。源节点结算一次，执行节点释放本地账本。
+B 已经接手后不能再用“拒绝接管”表示后续调度失败。配置中 `MaxHops=0` 表示创建任务时用已知合格节点数（含自身）减一，最低为零。每成功接管一次增加一跳，达到上限后仍可尝试在本机执行。
 
 ## 7.7–7.9 查询、去重和回收
 
@@ -82,7 +120,7 @@ alt 已接管
 B-->>A: TAKEN 和下一跳信息
 else 请求未查到
 B-->>A: NOT_FOUND
-A->>A: 原目标继续查询至截止
+A->>A: 继续查 B，直到确认或到截止时间
 end
 ```
 
@@ -90,17 +128,19 @@ end
 
 ```mermaid
 flowchart TD
-A[收到状态] --> B{匹配任务和合法报告实例}
+A[收到状态] --> B{任务和报告者身份都对得上吗}
 B -->|否| Z[隔离并记录]
-B -->|是| C{终态已结算或旧修订}
+B -->|是| C{是否已有最终结果或收到旧版本}
 C -->|是| K[仅回复 StatusAck]
 C -->|否| D[更新任务与执行身份]
 D --> E{已达终态}
-E -->|是| F[执行地释放预占 起点记录一次终态]
+E -->|是| F[执行节点释放资源，创建节点只记录一次结果]
 E -->|否| K
 F --> K
 ```
 
 *首次终态触发结算。重复或迟到的状态只需确认，避免重复释放资源。*
 
-同一 AttemptID 在发送端一旦明确 REJECTED 不再复用。接收端对明确未接管结果保留拒绝记录。下游反馈可早于上游确认，Origin 不以首跳 AttemptID 限制最终节点。确认来源与任务绑定有疑义时按接管链查询。未决记录到截止仍无法确认时告警，禁止用新任务覆盖。建议截止后保留 10 分钟，过期后拒绝原截止已过的请求。
+- **什么时候能改选？** 对方明确回复因繁忙未接管，记录这次拒绝，再用新的 AttemptID 选其他节点。已接管、查不到或对方重启，都不能据此重发。
+- **如何查证？** 默认等待 500 ms，随后每 100 ms 查询原实例。多跳时 A 允许 C 用第二次转发的编号报告最终结果。若身份或路径有疑问，按 A → B → C 逐个核对。
+- **何时清理？** 到截止时间仍不能确认就标记 `UNKNOWN` 并告警，保留处理迟到结果的能力。建议记录留到任务截止后 10 分钟。已超过截止时间的旧请求不得再次执行。

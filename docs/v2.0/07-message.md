@@ -2,7 +2,9 @@
 
 [本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
-## 8.1 来源身份沿任务传播
+当 C 执行了 A 发起的任务，C 的数据池只通知 C 的调度器。消息路由模块读取事件中的来源信息，把结果引用送回 A。A 的 Runtime 负责调用消息构造函数和业务 Actor。
+
+## 8.1 如何记住最初发起请求的业务进程
 
 ```mermaid
 flowchart TD
@@ -17,7 +19,7 @@ C --> A
 
 *业务请求每经过一个节点都保留原始 Source，结果沿这个地址返回发起进程。*
 
-Source.Node 由节点标识与启动代次组成。RuntimeID 和 ProcessID 唯一确定来源实例。Origin 可以在下一次事件创建新任务时改变，Source 保持不变。
+Source.Node 由节点 ID 与本次启动的 UUID组成。RuntimeID 和 ProcessID 唯一确定来源实例。Origin 可以在下一次事件创建新任务时改变，Source 保持不变。
 
 ## 8.2–8.3 本地与跨节点回调
 
@@ -41,23 +43,25 @@ participant A as 来源节点
 participant R as 来源Runtime
 participant P as 来源Pool
 C->>A: Task.Callback 携带事件与构造器
-A->>A: 复核完整来源和能力摘要
+A->>A: 核对原进程身份和插件摘要
 A->>R: MESSAGE_DELIVER
-R->>P: 构造器 Get
+R->>P: NewResultNotify 读取结果
 R->>R: Bind 和 OnMessage
-R->>P: 样例校验结果
+R->>P: OnMessage 再次读取并核对内容
 R-->>A: MessageAck
 A-->>C: MessageAck
 ```
 
 *结果在 C 产生时，C 把引用送回 A，由 A 的构造器和业务 Actor 分别读取。*
 
-## 8.4–8.5 构造、投递与确认
+## 8.4–8.5 怎样避免业务回调被重复执行
+
+Runtime 按 `MessageID` 识别重复请求。首次请求调用 `NewResultNotify` 构造业务消息，再交给 `OnMessage`。`MessageAck` 只回复回调处理结果，函数执行结果由 `Task.Completed` 单独报告。
 
 ```mermaid
 flowchart TD
-M[收到消息] --> D{MessageID 已见}
-D -->|是| C[等待在途请求或复用缓存]
+M[收到消息] --> D{处理过这个消息 ID 吗}
+D -->|是| C[等待首次处理结束或返回已保存的结果]
 D -->|否| B[构造器读取原事件引用]
 B --> A{attach_objs}
 A -->|真| R[附加引用]

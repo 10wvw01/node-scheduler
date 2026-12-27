@@ -4,7 +4,16 @@
 
 ## 1. 目标与边界
 
-用一次输入说明系统如何选进程、跨节点传任务、共享对象、找回原业务 Actor。每个节点独立决策。种子只帮助发现成员，MinIO 只保存对象。样机不提供跨重启的持久任务队列。Task 表示一次函数执行，Event 表示对象就绪，ObjRef 定位对象。调度 Actor 与业务进程中的 Actor 分别负责控制消息和业务回调。
+业务进程写入 `SessionDataA`，希望拿回转换成大写的结果。数据池保存对象并通知本机调度器。调度器按配置找到 `TaskA`，优先让本机业务进程执行。若本机忙，就把任务和对象引用转交给其他节点。执行节点写入结果后，原业务进程收到回调。
+
+| 组件 | 负责什么 | 具体例子 |
+|---|---|---|
+| Data Pool | 把业务对象存入 MinIO，向本机报告对象就绪 | `SessionDataA` 写成功后发 `data-a-ready` |
+| Node Scheduler | 查找函数、选进程、转发任务和跟踪结果 | 找到 `TaskA`，本机不能执行时请求 B 接手 |
+| Business Runtime | 加载 SO、调用业务函数、处理回调 | 读取 `pheromone`，写入 `PHEROMONE` |
+| MinIO | 让不同节点按同一个引用读取对象 | A 写入后，B 用相同的桶名和对象键读取 |
+
+Event 是对象就绪通知，Task 是一次函数执行请求，ObjRef 是存储对象的地址。四个调度 Actor 处理系统消息，业务 Actor 在业务进程中处理结果。每个节点独立调度，种子节点只帮助发现成员。样机不提供重启后仍能恢复的持久任务队列。
 
 ## 2. 谁使用系统
 
@@ -13,7 +22,7 @@ flowchart TD
 U[业务发起者] --> A([写入输入并触发函数])
 U --> B([接收结果])
 A --> C([就近执行])
-C -. 本地耗尽 .-> D([多跳调度])
+C -. 本机没有合适进程 .-> D([多跳调度])
 E[运维人员] --> G([部署与发现成员])
 E --> H([核查任务终态])
 D --> H
@@ -64,7 +73,7 @@ Q <-->|对象读写| M
 
 *同一节点的三个 Pod 通过 UDS 通信。跨节点只传控制消息和引用，两端通过 MinIO 共享对象。*
 
-## 5. 通道和确认边界
+## 5. 每一步回复能证明什么
 
 | 通道 | 传递内容 | 收到响应可确认 |
 |---|---|---|
@@ -102,7 +111,7 @@ sequenceDiagram
 participant A as 业务Actor
 participant P as 本地Pool
 participant N as 调度器
-participant R as 本地Worker
+participant R as 本机 Runtime
 A->>P: Put 输入
 P->>N: EVENT
 N-->>P: EVENT_ACK
@@ -110,12 +119,13 @@ N->>R: 本地预占后下发
 R-->>N: Accepted
 R->>P: Get 输入与 Put 结果
 P->>N: actor 事件
-N->>A: 经 Runtime 构造消息
+N->>R: 通知原进程处理回调
+R->>A: 构造消息并调用 OnMessage
 A->>P: Get 结果并校验
 R-->>N: Task 终态
 ```
 
-*本机 Worker 读取输入并写回结果，第二个事件触发来源进程的回调。*
+*本机 Runtime 的 worker 读取输入并写回结果，第二个事件触发来源进程的回调。*
 
 ### S03 单跳
 
@@ -125,8 +135,8 @@ participant A as 调度器A
 participant B as 调度器B
 participant R as 进程B
 participant M as 共享存储
-A->>A: 本地候选耗尽
-A->>B: Handoff 携带引用
+A->>A: 本机没有可用进程
+A->>B: Task.Handoff 请求接手任务，携带输入引用
 B-->>A: TAKEN
 B->>R: 本地准入
 R-->>B: 入队
@@ -145,12 +155,12 @@ participant A as 起点
 participant B as 中转
 participant C as 执行节点
 participant R as 进程C
-A->>B: Handoff 路径 A
+A->>B: Task.Handoff 请求 B 接手任务
 B-->>A: TAKEN
 B->>B: 本地队列满
-B->>C: 新尝试 路径 A B
+B->>C: Task.Handoff 已访问 A 和 B
 C-->>B: TAKEN
-C->>R: 本地执行
+C->>R: 选择 C 的业务进程并下发
 R-->>C: Accepted
 C-->>A: Accepted
 R-->>C: SUCCEEDED
@@ -189,19 +199,19 @@ A->>B: Handoff
 B-->>A: TAKEN
 B->>C: Handoff
 C-->>B: TAKEN
-C->>C: 本地耗尽且无未访问节点
+C->>C: 本机无可用进程，也没有可转发节点
 C-->>A: Completed FAILED NO_RESOURCE
 A-->>C: StatusAck
 ```
 
 *C 耗尽本地和远程候选后，直接向 A 报告 NO_RESOURCE，A 只结算一次。*
 
-## 7. 决策依赖
+## 7. 调度器根据哪些信息选目标
 
 ```mermaid
 flowchart TD
 E[事件与配置] --> T[函数及需求]
-L[进程账本] --> D{本地可执行}
+L[本机进程资源表] --> D{本地可执行}
 T --> D
 D -->|是| R[Runtime 复核]
 D -->|否| F[远端候选]
@@ -209,7 +219,7 @@ M[成员表与资源快照] --> F
 F --> H[交给下一节点重复决策]
 ```
 
-*本地账本决定能否就地执行。只有本地候选耗尽，调度器才查询远端快照。*
+*调度器先查本机进程资源表。找不到合适的进程时，再查其他节点发来的资源报告。*
 
 ## 8. 异常处理
 
@@ -229,4 +239,4 @@ X -->|对象已过期| T[函数失败并反馈终态]
 
 ## 9. 配置归属
 
-[应用及集群配置](configuration.md) 确定触发规则和节点身份。[存储配置](https://github.com/10wvw01/data-pool/blob/feature/v2.0/docs/v2.0/configuration.md) 决定统一寻址及 TTL。[部署说明](https://github.com/10wvw01/business/blob/feature/v2.0/docs/v2.0/deployment.md) 约束全量 SO、工具链和启动顺序。禁止混用 V1.0 与 V2.0 线协议。
+[应用及集群配置](configuration.md) 确定触发规则和节点身份。[存储配置](https://github.com/10wvw01/data-pool/blob/feature/v2.0/docs/v2.0/configuration.md) 决定统一寻址及 TTL。[部署说明](https://github.com/10wvw01/business/blob/feature/v2.0/docs/v2.0/deployment.md) 约束全量 SO、工具链和启动顺序。禁止混用 V1.0 与 V2.0 消息格式。

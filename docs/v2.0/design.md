@@ -2,58 +2,62 @@
 
 [本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
+每个节点运行一个 Node Scheduler。它接收数据池的事件或其他节点发来的任务，决定由哪个业务进程执行，并追踪执行结果。下面按“接收消息、安排执行、反馈结果”的顺序介绍各模块。
+
 ## 1.1–1.3 模块边界与调用关系
 
 ```mermaid
 flowchart TD
-Pool[数据池] --> E[Event Actor]
-E --> ST[Stager]
+Pool[独立的数据池 Pod] -->|本机 UDS| E[Event Actor]
+E --> ST[任务触发模块]
 ST -->|task| Q[任务队列]
 ST -->|actor| M[消息路由]
 TA[Task Actor] --> Q
-Q --> S[Scheduler]
+Q --> S[调度模块]
 S -->|本地| R[Runtime]
 M --> R
-S -->|跨节点| X[Transport]
+S -->|跨节点| X[通信适配器]
 DA[Discovery Actor] --> D[成员表]
 RA[Resource Actor] --> L[资源管理]
 D --> L
 L --> S
 ```
 
-*本地事件和远端任务汇入同一调度队列，回调消息单独路由到来源进程。*
+*本地事件先生成任务，再与远端任务一起进入调度流程。回调消息直接发给原业务进程。*
 
-## 模块与并发边界
+### 四个 Actor 把消息交给谁
 
-每节点运行一个 Scheduler，持有一个 ActorSystem。internal/actor/protoactor 独占框架类型、远程地址解析、Protobuf 转换及 Future。四个常驻 Actor 只校验消息、投递有界工作队列和回复。队列满在接管前返回 BUSY，资源快照按节点合并最新值。网络等待不得占用信箱或账本锁。
+每个调度器进程创建一个 ActorSystem。Actor 接收和校验消息，后台协程处理需要等待的操作。只有 `internal/actor/protoactor` 使用 Proto.Actor 的类型和远程通信接口。
 
-| 入口 | 所有者 | 处理 |
+| 入口 | 负责处理的代码 | 处理结果 |
 |---|---|---|
-| event-actor | internal/node/stage.go | 本地 UDS 订阅桥接。校验应用与对象类型，按 category + type 遍历 app.json。task 构建 Task，actor 构建消息。整批预留队列，失败整批拒绝。写 EVENT_ACK 后放行，写失败也不重复暂存 |
-| task-actor | internal/node/scheduler | 处理接管、查询、终态及回调。远程 Task 直接进入 Schedule，不再匹配事件 |
-| resource-actor | internal/node/noderesource | 校验已注册实例及递增序号，更新节点视图 |
-| discovery-actor | internal/node/discovery | 注册、交换成员、确认新实例和离线恢复 |
+| Event Actor | [stage.go](../../internal/node/stage.go) | 按事件类别和名称创建任务或回调消息，通知订阅协程向数据池回复 |
+| Task Actor | `internal/node/scheduler` 和任务状态模块 | 接手其他节点的任务，处理状态查询、完成通知和跨节点回调 |
+| Resource Actor | `internal/node/noderesource` | 只用当前节点实例的新报告更新 CPU 和内存 |
+| Discovery Actor | `internal/node/discovery` | 记录通过身份校验的节点地址，处理重启和离线 |
 
-本地继续按 app.json 加载元数据。Runtime 注册时提供全量 SO 能力，Scheduler 不挂载 SO。删除 Stager 对 Pool Epoch、OBJECT_RETAIN 及续租的依赖。任务终态仍需释放进程预占、清理跟踪记录。
+**以一次输入为例**　收到 `data-a-ready` 后，`Stage` 查出 `libvoicetask.so` 和 `TaskA`，创建任务。调度 worker 调用 `Schedule` 选择进程，选中的 Runtime 加载 SO 并调用函数。调度器只读配置和插件摘要，不加载 SO。V2.0 用 MinIO 的对象有效期取代旧版共享内存对象的续期与释放。
 
-## 1.4 并发模型
+## 1.4 多个任务同时到达时如何处理
 
 ```mermaid
 flowchart TD
-I[订阅 goroutine] --> A[信箱串行取消息]
-A --> J{工作类型}
-J -->|资源| U[按节点合并快照]
-J -->|任务| W[调度工作池]
-J -->|消息| V[回调工作池]
-W --> G[按函数保护轮询游标]
-G --> B[短锁预占]
-B --> O[释放锁后异步下发]
-O --> Z[状态合并与结算]
+E[本机事件] --> G[按规则创建任务或回调消息]
+G -->|任务| Q[待调度队列]
+T[远端接管请求] -->|接管成功| Q
+G -->|消息| R[消息队列]
+Q --> W[调度 worker 选择进程]
+R --> C[回调 worker 查找来源进程]
+W --> L[再次核对并预留资源]
+L --> D[释放锁后下发]
+D --> S[按任务 ID 更新结果]
 ```
 
-*工作线程在锁内复核预占，释放锁后再下发，让其他任务能继续选取资源。*
+*调度和回调分别排队。进程资源只在核对和登记时加锁，等待网络回复时其他任务仍能选择进程。*
 
-同一事件的整批容量检查与入队在一个临界区完成。调度工作者从快照选择，再以账本锁复核。不可同时持有成员表锁和调度锁等待 I/O。任务状态按 TaskID 串行合并，网络 Future 完成后重新投递本地结果。工作池使用可取消 context，满载先拒绝新工作，不丢弃已确认接管的任务。
+- 一个事件生成的所有任务必须一起写入。队列放不下时，拒绝这条事件。接管队列已满时，对新请求明确回复 `BUSY`。
+- 多个 worker 可以并行选进程，最终预留资源时再检查一次。按函数更新轮询顺序，按任务 ID 依次处理该任务的状态变化。
+- 资源报告只保留同一节点最新的有效数据。等待网络回复时不占用 Actor 信箱，也不持有成员表或调度锁。后台协程通过 `context` 接收停止信号。
 
 ## 1.5 启停
 
@@ -74,20 +78,20 @@ N->>T: 启动发现和广播
 
 *本地服务先完成订阅与进程注册，再向其他节点发布可用资源。*
 
-启动失败逆序关闭已启动的句柄。未就绪时对新事件明确拒绝。远端发现失败不阻塞本地执行。
+启动失败逆序关闭已启动的服务。未就绪时对新事件明确拒绝。远端发现失败不阻塞本地执行。
 
 ```mermaid
 flowchart TD
 A[收到退出信号] --> B[停止接管和事件入口]
 B --> C[发布零可用量]
-C --> D{在预算内排空}
+C --> D{现有任务能在超时前结束吗}
 D -->|是| E[释放资源并关监听]
 D -->|否| F[记录未决 ID 与状态]
 F --> E
 E --> G[停止 ActorSystem]
 ```
 
-*退出时先停止接单，再等待在途任务结束。超过等待预算就记录未决任务。*
+*退出时先停止接单，再等待在途任务结束。超时就记录尚未确认的任务。*
 
 ## 1.6 目标包与改造点
 
@@ -96,7 +100,7 @@ E --> G[停止 ActorSystem]
 | internal/node/node.go | 编排各服务启动、就绪与退出 |
 | internal/actor、internal/actor/protoactor | 新增框架接口与实现 |
 | internal/node/discovery | 新增成员表和直连验证 |
-| internal/node/stage.go | 事件桥接和整批暂存 |
+| internal/node/stage.go | 检查事件、生成任务或消息并放入对应队列 |
 | internal/node/noderesource、internal/resource | 节点汇总及进程预占 |
 | internal/node/scheduler、scoring | 分层调度，共用计算函数 |
 | internal/node/taskstate、internal/runtime | 接管记录、执行及回调 |

@@ -2,9 +2,11 @@
 
 [本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
+本章按处理顺序列出接口传递的数据。`EventDTO` 说明什么数据已经就绪，`RemoteTask` 说明要执行哪个函数，`TaskStatus` 记录执行结果，`Callback` 让原业务进程收到通知。
+
 ## 三仓共享定义
 
-以 node-scheduler/common/model 和 common/ipc 为共享类型发布位置。下列为 V2.0 目标类型。字段按表中顺序对应 snake_case 线名，标识符为非空字符串。
+以 node-scheduler/common/model 和 common/ipc 为共享类型发布位置。下列为 V2.0 目标类型。字段按表中顺序对应 消息里的 snake_case 字段名，标识符为非空字符串。
 
 ```go
 type ObjRef struct {
@@ -31,10 +33,10 @@ type EventDTO struct {
 ```
 
 - Source 始终指向最初发起业务请求的 Runtime。每次 Put 生成一个对象，对应事件的 objs 长度为 1。由同一事件派生的任务共享引用，各自有唯一 TaskID。
-- ObjRef 的三元组在各节点含义相同。移除旧 ID 寻址和 EventDTO.pool_epoch 校验。禁止把节点 Epoch 拼进对象键。Source 替代旧线协议的单独来源 PID，业务 API 兼容字段由 Runtime 映射。
+- ObjRef 的三元组在各节点含义相同。移除旧 ID 寻址和 EventDTO.pool_epoch 校验。禁止把节点 Epoch 拼进对象键。Source 替代旧消息格式的单独来源 PID，业务 API 兼容字段由 Runtime 映射。
 - 示例引用为 `{"bucket":"smf-demo","object_key":"smf-demo/SessionDataA/550e8400-e29b-41d4-a716-446655440000","type":"SessionDataA"}`。
 
-## 调度域模型
+## 调度器使用的资源、任务和回调记录
 
 ```go
 type Demand struct { CPUm, MemoryBytes int64 }
@@ -79,9 +81,9 @@ type Callback struct {
 }
 ```
 
-Origin 是创建本次 Task 的节点，Source 跨后续事件保持原业务地址。接管请求携带发送前路径，Previous 等于发送者，接收者检查自身不在路径中并追加。HopCount 为已完成边数。绝对截止用 Unix 毫秒，节点需校时。CPU 为毫核，内存为字节。进程样本增加配额组 ID、父组 ID、组容量及用量，节点报告不带队列位。
+Origin 是创建本次 Task 的节点，Source 跨后续事件保持原业务地址。接管请求携带发送前路径，Previous 等于发送者，接收者检查自身不在路径中并追加。HopCount 是已成功转发的次数。绝对截止用 Unix 毫秒，节点需校时。CPU 为毫核，内存为字节。进程样本增加配额组 ID、父组 ID、组容量及用量，节点报告不携带队列空位数。
 
-## Protobuf 线协议分配
+## 跨节点 Protobuf 消息的字段编号
 
 以下字段按列出顺序从 1 编号，保留已分配编号。string、bool、uint32、uint64、int64 和嵌套消息分别对应上面的 Go 类型，切片为 repeated。嵌入字段按嵌套消息传输。LastSeen、LastUpdate 和本地状态不发送。
 
@@ -103,7 +105,7 @@ Origin 是创建本次 Task 的节点，Source 跨后续事件保持原业务地
 | Callback | message_id, so_name, func_name, artifact_sha256, event, attach_objs |
 | MessageAck | message_id, code |
 
-task_id、attempt_id、message_id、request_id 各自使用不同 UUID。去重状态按实例维护。TaskStatus 的 ACCEPTED、SUCCEEDED、FAILED 只能向终态推进。同一报告者按 revision 去旧。节点成员按 node_id 索引，资源报告只允许当前 epoch 覆盖。
+task_id、attempt_id、message_id、request_id 各自使用不同 UUID。去重状态按实例维护。TaskStatus 的 ACCEPTED、SUCCEEDED、FAILED 只能向终态推进。同一报告者发来的消息按 revision 忽略旧版本。节点成员按 node_id 索引，资源报告只允许当前 epoch 覆盖。
 
 ## 结构关系和本地视图
 
@@ -163,11 +165,11 @@ type ResolveReply struct { Ack HandoffAck; Next *NodeRef; Status *TaskStatus }
 |---|---|---|
 | ObjRef / EventDTO | Pool 写成功后创建 | Stager 校验，引用随对象到期 |
 | NodeMember / NodeResourceView | 发现模块握手、资源模块定时更新 | 调度只读，代次变更时替换 |
-| ProcessResourceView | Ledger 读取报告和预占 | Runtime 注销后失效 |
+| ProcessResourceView | 进程资源管理模块合并报告和预占记录 | Runtime 注销后失效 |
 | TaskInstance / RemoteTask | Stager 创建，调度器维护 | 接管者只改路由和本地目标，结算后按查询窗口回收 |
 | MessageWire | actor 类事件生成 | 来源 Runtime 去重并回 ACK |
 
-## 线上示例
+## 节点资源报告示例
 
 以下是 ResourceReport 的 Protobuf JSON 诊断表示，64 位整数用字符串，实际远端传输为二进制。
 

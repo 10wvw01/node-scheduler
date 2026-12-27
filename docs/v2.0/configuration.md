@@ -2,6 +2,8 @@
 
 [本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
 
+`app.json` 决定数据写入后触发哪个函数或回调，各节点使用相同内容。`cluster.json` 说明本节点是谁、怎样找到其他节点、何时转发任务，各节点分别配置。
+
 ## 配置传递
 
 ```mermaid
@@ -11,7 +13,7 @@ A --> P[Pool]
 C[cluster.json 每节点一份] --> N
 N -->|Required| R[Runtime]
 R -->|能力清单| N
-N -->|双摘要| B[对端兼容性检查]
+N -->|配置和插件清单摘要| B[对端兼容性检查]
 ```
 
 *各节点共享 app.json，分别配置自己的 cluster.json。调度器用摘要核对应用和插件版本。*
@@ -69,8 +71,8 @@ N -->|双摘要| B[对端兼容性检查]
 }
 ```
 
-objects 按具名类型索引，functions 和 messages 分别匹配 task 和 actor 类别。cpu_cores ×1000 得到毫核，memory_mb ×1048576 得到字节，转换结果须为正整数且不溢出。trigger_events 按类别与类型精确匹配；同一函数同一事件只允许一次。app.json 的字节副本必须完全一致。
- 
+数据池按 `objects` 查对象对应的事件。调度器用 `functions` 查 task 事件，用 `messages` 查 actor 事件。cpu_cores ×1000 得到毫核，memory_mb ×1048576 得到字节，转换结果须为正整数且不溢出。trigger_events 按类别与类型精确匹配；同一函数同一事件只允许一次。app.json 的字节副本必须完全一致。
+
 ## cluster.json 配置示例
 
 ```json
@@ -96,13 +98,14 @@ static 的 peers 为带 node_id、actor_address 的对象数组。每节点公�
 config_digest 为 app.json 原始字节的 SHA-256 小写十六进制。manifest_digest 按 functions 再 messages 的配置顺序生成。每项以 so_name、func_name、builder（0 或 1）、SO 文件 SHA-256 小写十六进制四列组成，制表符分隔，每行含 LF 结尾。拒绝带制表或换行的名称，对拼接后的 UTF-8 字节计算 SHA-256 小写十六进制。Runtime 上报原始清单，Scheduler 按清单重算。
 
 V2.0 本地 TaskEnvelope 增加 source，MessageWire 通过 EventDTO.source 传递。Runtime 在调用插件前以来源绑定 SDK，旧业务 Pid 仅作兼容。回调目的进程必须匹配完整 SourceContext。地址发现不授予调度权限。
+
 ## 生效时机及校验
 
 | 项目 | 样机值 | 校验 |
 |---|---|---|
 | node_id / advertise_addr | 每节点唯一 | 监听地址可为通配，公布地址必须可达 |
 | discovery.mode | auto | static 时必须提供明确 peers，忽略种子 |
-| sync_interval_ms | 5000 | 正整数，成员线索不刷新负载 |
+| sync_interval_ms | 5000 | 正整数，同步地址时不更新资源数据 |
 | broadcast / expire / offline | 1000 / 3000 / 10000 ms | 按序递增 |
 | cpu_threshold / memory_threshold | 0.1 / 0.1 | 独立浮点比值，严格大于 |
 | max_hops | 0 | 配置零表示在任务创建时计算，报文零表示不能再转发 |
