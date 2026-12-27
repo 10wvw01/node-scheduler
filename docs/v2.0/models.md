@@ -118,6 +118,8 @@ RemoteTask --> ObjRef
 TaskInstance --> TaskStatus
 ```
 
+*事件携带对象引用和业务来源，调度时再补充函数定义、转发路径和执行状态。*
+
 ```mermaid
 classDiagram
 NodeMember --> NodeRef
@@ -129,6 +131,8 @@ MessageWire --> Callback
 Callback --> EventDTO
 SourceContext ..> RuntimeIdentity : 定位
 ```
+
+*节点身份关联成员与资源快照，进程身份用于把回调精确送到原 Runtime。*
 
 ```go
 type RuntimeIdentity struct { SchedulerEpoch, RuntimeID, ProcessID string }
