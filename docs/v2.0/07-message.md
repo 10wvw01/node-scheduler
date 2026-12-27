@@ -1,0 +1,77 @@
+# node-scheduler V2.0 · 消息路由与业务回调
+
+[本仓目录](README.md) · [接口契约](interfaces.md) · [数据结构](models.md)
+
+## 8.1 来源身份沿任务传播
+
+```mermaid
+flowchart TD
+A[来源 Runtime 注册身份] --> B[SourceContext]
+B --> E[输入事件]
+E --> T[Task]
+T --> R[远端执行 SDK]
+R --> P[结果事件]
+P --> C[Callback]
+C --> A
+```
+
+Source.Node 由节点标识与启动代次组成。RuntimeID 和 ProcessID 唯一确定来源实例。Origin 可以在下一次事件创建新任务时改变，Source 保持不变。
+
+## 8.2–8.3 本地与跨节点回调
+
+```mermaid
+sequenceDiagram
+participant P as 本地Pool
+participant N as 调度器
+participant R as 来源Runtime
+P->>N: category 为 actor
+N->>N: 匹配 messages 并生成 MessageID
+N->>R: MESSAGE_DELIVER
+R-->>N: MessageAck
+```
+
+```mermaid
+sequenceDiagram
+participant C as 结果节点
+participant A as 来源节点
+participant R as 来源Runtime
+participant P as 来源Pool
+C->>A: Task.Callback 携带事件与构造器
+A->>A: 复核完整来源和能力摘要
+A->>R: MESSAGE_DELIVER
+R->>P: 构造器 Get
+R->>R: Bind 和 OnMessage
+R->>P: 样例校验结果
+R-->>A: MessageAck
+A-->>C: MessageAck
+```
+
+## 8.4–8.5 构造、投递与确认
+
+```mermaid
+flowchart TD
+M[收到消息] --> D{MessageID 已见}
+D -->|是| C[等待在途请求或复用缓存]
+D -->|否| B[构造器读取原事件引用]
+B --> A{attach_objs}
+A -->|真| R[附加引用]
+A -->|假| N[只传构造结果]
+R --> O[OnMessage]
+N --> O
+O --> K[Completed 后缓存 ACK]
+```
+
+```mermaid
+stateDiagram-v2
+[*] --> Received
+Received --> Building: 首次
+Received --> Cached: 重复
+Building --> Delivered: 构造成功
+Building --> Failed: 构造错误
+Delivered --> Cached: 完成
+Delivered --> Failed: 回调异常
+Failed --> Cached
+Cached --> [*]
+```
+
+来源身份过期返回 SOURCE_GONE。构造失败 MESSAGE_BUILD_FAILED，构造器 panic 为 BUILDER_PANIC，业务 panic 为 ACTOR_PANIC。失败也缓存结果。沿用单进程 10 分钟、10000 项缓存，超窗或重启不保证重复抑制。ACK 超时记未确认，不重写结果。
