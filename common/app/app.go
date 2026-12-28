@@ -55,7 +55,7 @@ func Safe(n string) bool {
 	return filepath.Base(n) == n && strings.HasSuffix(n, ".so") && !strings.ContainsAny(n, "\\\x00")
 }
 func Valid(d c.Demand) bool {
-	return d.Cores > 0 && d.Cores < 1e9 && d.MB > 0 && d.MB < 1<<43 && d.Need().CPU > 0
+	return d.Cores > 0 && d.Cores < 1e9 && d.MB > 0 && d.MB < 1<<43 && d.Need().CPU > 0 && float64(d.Need().CPU) == d.Cores*1000
 }
 func Load(path string) (*App, error) {
 	b, e := os.ReadFile(path)
@@ -86,11 +86,16 @@ func Load(path string) (*App, error) {
 	}
 	clear(seen)
 	check := func(r Rule, cat string) bool {
-		if !Safe(r.SO) || !token.IsIdentifier(r.Func) || !ast.IsExported(r.Func) || seen[r.Func] || len(r.Triggers) == 0 {
+		if !Safe(r.SO) || strings.ContainsAny(r.SO, "\t\r\n") || !token.IsIdentifier(r.Func) || !ast.IsExported(r.Func) || seen[r.Func] || len(r.Triggers) == 0 {
 			return false
 		}
 		seen[r.Func] = true
+		unique := map[Trigger]bool{}
 		for _, t := range r.Triggers {
+			if unique[t] {
+				return false
+			}
+			unique[t] = true
 			if t.Category != cat || strings.TrimSpace(t.Type) == "" {
 				return false
 			}

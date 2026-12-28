@@ -21,7 +21,7 @@ func TestFraming(t *testing.T) {
 	defer b.Close()
 	go func() {
 		for range 2 {
-			body := []byte(`{"version":"ipc-v1","type":"DP_HELLO"}`)
+			body := []byte(`{"version":"2.0","type":"DP_HELLO"}`)
 			for _, x := range append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...) {
 				a.Write([]byte{x})
 			}
@@ -76,7 +76,7 @@ func TestRPC(t *testing.T) {
 	}
 	bad := f
 	bad.Version = "ipc-v0"
-	if e = ipc.Call(ctx, s, p, bad, nil); e == nil || e.Error() != "UNSUPPORTED_VERSION" {
+	if e = ipc.Call(ctx, s, p, bad, nil); e == nil || e.Error() != "VERSION_MISMATCH" {
 		t.Fatal(e)
 	}
 	if e = ipc.Call(ctx, s, p, ipc.Request("MISMATCH", "app", nil), nil); e == nil || e.Error() != "INVALID_RESPONSE" {

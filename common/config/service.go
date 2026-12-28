@@ -39,9 +39,9 @@ func Duration(k string, d time.Duration) time.Duration {
 
 type Service struct {
 	Limits
-	App, SO, Dir, Pool, Node, Runtime, ID                                            string
-	Control, Frame, Object, Capacity, Workers, Tasks, Messages, Retries, Connections int
-	RPC, Event, Message, TTL, Reap, SDK, Dedup                                       time.Duration
+	App, SO, Dir, Pool, Node, Runtime, ID                         string
+	Control, Frame, Object, Workers, Tasks, Messages, Connections int
+	RPC, Event, Message, SDK, Dedup                               time.Duration
 }
 
 func Read() Service {
@@ -53,10 +53,10 @@ func Read() Service {
 	id := Env("RUNTIME_ID", "runtime-001")
 	s := Service{Limits: l, App: Env("APP_CONFIG_PATH", "/opt/pheromone/config/app.json"), SO: Env("SO_DIR", "/opt/pheromone/so"), Dir: dir, ID: id,
 		Pool: Env("DATAPOOL_SOCKET", dir+"/datapool.sock"), Node: Env("NODE_SOCKET", dir+"/node.sock"), Runtime: Env("RUNTIME_SOCKET_PATH", dir+"/runtime/"+id+".sock"),
-		Control: Number("MAX_CONTROL_FRAME", 1<<20, 64<<20), Frame: Number("MAX_FRAME_SIZE", 24<<20, 128<<20), Object: Number("MAX_OBJECT_SIZE", 16<<20, 64<<20), Capacity: Number("DATA_POOL_CAPACITY", 512<<20, 1<<40),
-		Workers: Number("WORKERS", 2, 256), Tasks: Number("TASK_STAGING_CAPACITY", 128, 65536), Messages: Number("MESSAGE_STAGING_CAPACITY", 128, 65536), Retries: Number("MESSAGE_RETRY_LIMIT", 3, 100), Connections: Number("MAX_CONNECTIONS", 64, 1024),
-		RPC: Duration("RPC_TIMEOUT", 3*time.Second), Event: Duration("EVENT_ACK_TIMEOUT", 500*time.Millisecond), Message: Duration("MESSAGE_DISPATCH_TIMEOUT", time.Second), TTL: Duration("OBJECT_RETENTION_TTL", 5*time.Minute), Reap: Duration("OBJECT_REAPER_INTERVAL", time.Second), SDK: Duration("SDK_OPERATION_TIMEOUT", 3*time.Second), Dedup: Duration("MESSAGE_DEDUP_TTL", 10*time.Minute)}
-	if s.Control > s.Frame || s.Frame < 4*((s.Object+2)/3)+1024 || s.Capacity < 72 || s.Connections < 3 || s.Event >= s.SDK || filepath.Base(id) != id {
+		Control: Number("MAX_CONTROL_FRAME", 1<<20, 64<<20), Frame: Number("MAX_FRAME_SIZE", 24<<20, 128<<20), Object: Number("MAX_OBJECT_SIZE", 16<<20, 64<<20),
+		Workers: Number("WORKERS", 2, 256), Tasks: Number("TASK_STAGING_CAPACITY", 128, 65536), Messages: Number("MESSAGE_STAGING_CAPACITY", 128, 65536), Connections: Number("MAX_CONNECTIONS", 64, 1024),
+		RPC: Duration("RPC_TIMEOUT", 3*time.Second), Event: Duration("EVENT_ACK_TIMEOUT", 500*time.Millisecond), Message: Duration("MESSAGE_DISPATCH_TIMEOUT", time.Second), SDK: Duration("SDK_OPERATION_TIMEOUT", 3*time.Second), Dedup: Duration("MESSAGE_DEDUP_TTL", 10*time.Minute)}
+	if s.Control > s.Frame || s.Frame < 4*((s.Object+2)/3)+1024 || s.Connections < 3 || s.Event >= s.SDK || filepath.Base(id) != id {
 		log.Fatal("invalid limits")
 	}
 	for _, p := range []string{s.Pool, s.Node, s.Runtime} {
@@ -64,7 +64,7 @@ func Read() Service {
 			log.Fatal("invalid socket path")
 		}
 	}
-	log.Printf("v1.0.0 commit=%s %s %s/%s %+v", Commit, runtime.Version(), runtime.GOOS, runtime.GOARCH, s)
+	log.Printf("v2.1 commit=%s %s %s/%s %+v", Commit, runtime.Version(), runtime.GOOS, runtime.GOARCH, s)
 	return s
 }
 func Health(ctx context.Context, ready func() bool) {

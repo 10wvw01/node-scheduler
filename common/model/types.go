@@ -1,8 +1,9 @@
 package taskapi
 
 type ObjRef struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
+	Bucket    string `json:"bucket"`
+	ObjectKey string `json:"object_key"`
+	Type      string `json:"type"`
 }
 type PID struct {
 	ProcessID string `json:"process_id"`
@@ -25,3 +26,18 @@ type Message struct {
 	Objs []*ObjRef `json:"objs"`
 	Pid  *PID      `json:"pid"`
 }
+
+type NodeRef struct {
+	NodeID string `json:"node_id"`
+	Epoch  string `json:"epoch"`
+}
+type SourceContext struct {
+	Node      NodeRef `json:"node"`
+	RuntimeID string  `json:"runtime_id"`
+	ProcessID string  `json:"process_id"`
+}
+
+func (s SourceContext) Valid() bool {
+	return s.Node.NodeID != "" && s.Node.Epoch != "" && s.RuntimeID != "" && s.ProcessID != ""
+}
+func (r ObjRef) Valid() bool { return r.Bucket != "" && r.ObjectKey != "" && r.Type != "" }

@@ -19,45 +19,39 @@ type IPCError struct {
 	Message string `json:"message,omitempty"`
 }
 type PutObjectRequest struct {
-	RequestID  string       `json:"request_id"`
-	AppName    string       `json:"app_name"`
-	ObjectType string       `json:"object_type"`
-	SourcePID  *taskapi.PID `json:"source_pid"`
-	Data       []byte       `json:"data"`
+	ObjectType string                `json:"object_type"`
+	Source     taskapi.SourceContext `json:"source"`
+	Data       []byte                `json:"data"`
 }
 type PutObjectResponse struct {
-	RequestID string         `json:"request_id"`
-	ObjRef    taskapi.ObjRef `json:"obj_ref"`
-	Committed bool           `json:"committed"`
-	Notified  bool           `json:"notified"`
+	ObjRef    *taskapi.ObjRef `json:"obj_ref,omitempty"`
+	Committed bool            `json:"committed"`
+	Notified  bool            `json:"notified"`
 }
 type GetObjectRequest struct {
-	RequestID string         `json:"request_id"`
-	AppName   string         `json:"app_name"`
-	ObjRef    taskapi.ObjRef `json:"obj_ref"`
+	ObjRef taskapi.ObjRef `json:"obj_ref"`
 }
 type GetObjectResponse struct {
-	RequestID  string `json:"request_id"`
 	ObjectType string `json:"object_type"`
 	Data       []byte `json:"data"`
 }
 type EventDTO struct {
-	AppName   string           `json:"app_name"`
-	Category  string           `json:"category"`
-	Type      string           `json:"type"`
-	Objs      []taskapi.ObjRef `json:"objs"`
-	Pid       *taskapi.PID     `json:"pid"`
-	PoolEpoch string           `json:"pool_epoch"`
+	AppName  string                `json:"app_name"`
+	Category string                `json:"category"`
+	Type     string                `json:"type"`
+	Objs     []taskapi.ObjRef      `json:"objs"`
+	Source   taskapi.SourceContext `json:"source"`
 }
 type TaskEnvelope struct {
-	TaskID      string            `json:"task_id"`
-	AppName     string            `json:"app_name"`
-	Task        taskapi.Task      `json:"task"`
-	Target      c.RuntimeIdentity `json:"target"`
-	DeadlineNS  int64             `json:"deadline_ns"`
-	ArtifactSHA string            `json:"artifact_sha256"`
-	Resource    c.Demand          `json:"resource"`
-	Revision    uint64            `json:"revision"`
+	Source      taskapi.SourceContext `json:"source"`
+	TaskID      string                `json:"task_id"`
+	AppName     string                `json:"app_name"`
+	Task        taskapi.Task          `json:"task"`
+	Target      c.RuntimeIdentity     `json:"target"`
+	DeadlineNS  int64                 `json:"deadline_ns"`
+	ArtifactSHA string                `json:"artifact_sha256"`
+	Resource    c.Demand              `json:"resource"`
+	Revision    uint64                `json:"revision"`
 }
 type Capability struct {
 	SO      string `json:"so_name"`
@@ -73,24 +67,29 @@ type MessageWire struct {
 	MessageID string `json:"message_id"`
 	AppName   string `json:"app_name"`
 
-	Objs []taskapi.ObjRef `json:"objs"`
-	Pid  *taskapi.PID     `json:"pid"`
+	Objs   []taskapi.ObjRef      `json:"objs"`
+	Source taskapi.SourceContext `json:"source"`
 }
 type EventAckDTO struct {
-	ObjRef taskapi.ObjRef `json:"obj_ref"`
+	Category string         `json:"category"`
+	Type     string         `json:"type"`
+	Accepted bool           `json:"accepted"`
+	Code     string         `json:"code"`
+	ObjRef   taskapi.ObjRef `json:"obj_ref"`
 }
 type Hello struct {
+	NodeID   string       `json:"node_id"`
 	Required []Capability `json:"required,omitempty"`
 	SHA      string       `json:"config_sha256"`
 	Epoch    string       `json:"epoch"`
 	App      string       `json:"app_name"`
 	Ready    bool         `json:"ready"`
 }
-type Owner struct {
-	Kind  string         `json:"owner_type"`
-	ID    string         `json:"owner_id"`
-	Ref   taskapi.ObjRef `json:"obj_ref"`
-	Until int64          `json:"lease_until_ns"`
+type PoolHello struct {
+	App        string `json:"app_name"`
+	SHA        string `json:"config_digest"`
+	Ready      bool   `json:"storage_ready"`
+	Subscribed bool   `json:"subscribed"`
 }
 type Registration struct {
 	Capabilities []Capability `json:"capabilities"`
@@ -120,8 +119,18 @@ type MessageAck struct {
 }
 
 func Task(t c.TaskInstance) TaskEnvelope {
-	return TaskEnvelope{t.TaskID, t.AppName, taskapi.Task{SoName: t.Definition.SO, FuncName: t.FuncName, Objs: []*taskapi.ObjRef{&t.Ref}, Pid: &t.PID}, t.Target, t.Deadline, t.Artifact.SHA, t.Definition.Resource, 1}
+	refs := make([]*taskapi.ObjRef, len(t.Objs))
+	for i, r := range t.Objs {
+		refs[i] = &r
+	}
+	return TaskEnvelope{t.Source, t.TaskID, t.AppName, taskapi.Task{SoName: t.Definition.SO, FuncName: t.FuncName, Objs: refs, Pid: &taskapi.PID{ProcessID: t.Source.ProcessID}}, t.Target, t.Deadline, t.Artifact.SHA, t.Definition.Resource, 1}
 }
 func (t TaskEnvelope) Instance() c.TaskInstance {
-	return c.TaskInstance{TaskID: t.TaskID, AppName: t.AppName, FuncName: t.Task.FuncName, Ref: *t.Task.Objs[0], PID: *t.Task.Pid, Target: t.Target, Deadline: t.DeadlineNS, Definition: c.FunctionDefinition{SO: t.Task.SoName, Func: t.Task.FuncName, Resource: t.Resource}, Artifact: c.Artifact{Platform: c.Local(), SHA: t.ArtifactSHA}}
+	refs := make([]taskapi.ObjRef, len(t.Task.Objs))
+	for i, r := range t.Task.Objs {
+		if r != nil {
+			refs[i] = *r
+		}
+	}
+	return c.TaskInstance{TaskID: t.TaskID, AppName: t.AppName, FuncName: t.Task.FuncName, Objs: refs, Source: t.Source, Target: t.Target, Deadline: t.DeadlineNS, Definition: c.FunctionDefinition{SO: t.Task.SoName, Func: t.Task.FuncName, Resource: t.Resource}, Artifact: c.Artifact{Platform: c.Local(), SHA: t.ArtifactSHA}}
 }

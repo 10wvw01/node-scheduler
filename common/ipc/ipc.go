@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const Version = "ipc-v1"
+const Version = "2.0"
 
 type Frame = IPCEnvelope
 type Link struct {
@@ -44,7 +44,7 @@ func response(k string) string {
 		return "TASK_ACK"
 	case "MESSAGE_DELIVER":
 		return "MESSAGE_ACK"
-	case "EVENT_NOTIFY":
+	case "EVENT":
 		return "EVENT_ACK"
 	case "TASK_STATUS", "DP_HELLO", "NODE_HELLO", "SUBSCRIBE_EVENTS", "DP_HEARTBEAT", "RUNTIME_HEARTBEAT":
 		return k + "_ACK"
@@ -99,7 +99,7 @@ func (l Link) ReadFrame() (f Frame, e error) {
 		return f, errors.New("INVALID_FRAME")
 	}
 	if f.Version != Version {
-		return f, errors.New("UNSUPPORTED_VERSION")
+		return f, errors.New("VERSION_MISMATCH")
 	}
 	return
 }
