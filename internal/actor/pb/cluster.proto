@@ -1,0 +1,23 @@
+syntax = "proto3";
+package yunhe;
+option go_package = "github.com/10wvw01/node-scheduler/internal/actor/pb";
+message NodeRef { string node_id=1; string epoch=2; }
+message ObjRef { string bucket=1; string object_key=2; string type=3; }
+message SourceContext { NodeRef node=1; string runtime_id=2; string process_id=3; }
+message EventDTO { string app_name=1; string category=2; string type=3; repeated ObjRef objs=4; SourceContext source=5; }
+message Envelope { string version=1; string request_id=2; NodeRef sender=3; string target_id=4; string target_epoch=5; string kind=6; bytes payload=7; string code=8; string detail=9; }
+message MemberHint { NodeRef node=1; string actor_address=2; }
+message MemberHello { MemberHint member=1; string app_name=2; string config_digest=3; string manifest_digest=4; }
+message RegisterAck { MemberHello self=1; repeated MemberHint members=2; }
+message Sync { repeated MemberHint members=1; }
+message Demand { int64 cpu_m=1; int64 memory_bytes=2; }
+message ResourceReport { NodeRef node=1; uint64 sequence=2; Demand total=3; Demand available=4; }
+message RoutingContext { NodeRef origin=1; NodeRef previous=2; repeated string visited_nodes=3; uint32 hop_count=4; uint32 max_hops=5; }
+message RemoteTask { string task_id=1; string attempt_id=2; string app_name=3; string so_name=4; string func_name=5; string config_digest=6; string artifact_sha256=7; Demand resource=8; repeated ObjRef objs=9; SourceContext source=10; RoutingContext route=11; int64 deadline_unix_ms=12; }
+message HandoffAck { string task_id=1; string attempt_id=2; string state=3; string code=4; }
+message Resolve { string task_id=1; string attempt_id=2; }
+message ResolveReply { HandoffAck ack=1; NodeRef next=2; TaskStatus status=3; string next_attempt_id=4; }
+message TaskStatus { string task_id=1; string attempt_id=2; string state=3; string code=4; NodeRef reporter=5; uint64 revision=6; }
+message StatusAck { string task_id=1; uint64 revision=2; }
+message Callback { string message_id=1; string so_name=2; string func_name=3; string artifact_sha256=4; EventDTO event=5; bool attach_objs=6; }
+message MessageAck { string message_id=1; string code=2; }

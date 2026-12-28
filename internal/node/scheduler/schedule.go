@@ -42,9 +42,10 @@ type Scheduler struct {
 
 type function struct{ app, so, name string }
 type cursor struct {
-	gate    chan struct{}
-	next    uint64
-	pending map[string]bool
+	gate     chan struct{}
+	next     uint64
+	inflight uint64
+	pending  map[string]bool
 }
 
 func (s *Scheduler) setup() {
@@ -77,6 +78,12 @@ func (s *Scheduler) dispatch(ctx context.Context, t c.TaskInstance) (c.DispatchR
 	return s.D.Dispatch(ctx, t.Target, t)
 }
 func (s *Scheduler) Schedule(ctx context.Context, t c.TaskInstance) {
+	if s.ScheduleLocal(ctx, t) == "EXHAUSTED" {
+		s.L.Mark(t.TaskID, "FAILED", "NO_RESOURCE", nil)
+	}
+}
+func (s *Scheduler) ScheduleLocal(ctx context.Context, t c.TaskInstance) (result string) {
+	result = "FAILED"
 	if !s.L.Start(t) {
 		return
 	}
@@ -87,6 +94,13 @@ func (s *Scheduler) Schedule(ctx context.Context, t c.TaskInstance) {
 	raw, _ := s.cursors.LoadOrStore(key, &cursor{gate: make(chan struct{}, 1), pending: map[string]bool{}})
 	f := raw.(*cursor)
 	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		s.L.Mark(id, "FAILED", "CANCELLED", nil)
+		return
+	}
+	select {
 	case f.gate <- struct{}{}:
 		defer func() { <-f.gate }()
 	case <-ctx.Done():
@@ -94,13 +108,6 @@ func (s *Scheduler) Schedule(ctx context.Context, t c.TaskInstance) {
 		return
 	}
 	s.settle(f)
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-ctx.Done():
-		s.L.Mark(id, "FAILED", "CANCELLED", nil)
-		return
-	}
 	if ctx.Err() != nil {
 		s.L.Mark(id, "FAILED", "CANCELLED", nil)
 		return
@@ -163,20 +170,38 @@ func (s *Scheduler) Schedule(ctx context.Context, t c.TaskInstance) {
 			for _, v := range group {
 				tied[v.ProcessID] = true
 			}
-			offset := int(f.next % uint64(len(group)))
+			offset := int((f.next + f.inflight) % uint64(len(group)))
 			copy(group, append(append([]c.ScoredCandidate{}, group[offset:]...), group[:offset]...))
 		}
 		start = end
 	}
 	s.L.Mark(id, "SCHEDULING", "", log)
 	for _, v := range scores {
-		t.Deadline = timing.Now() + int64(s.Limits.AcceptDeadline)
+		window := s.Limits.AcceptDeadline
+		if t.DeadlineUnixMS != 0 {
+			window = min(window, time.Until(time.UnixMilli(t.DeadlineUnixMS)))
+			if window <= 0 {
+				s.L.Mark(id, "FAILED", "REQUEST_EXPIRED", nil)
+				return
+			}
+		}
+		t.Deadline = timing.Now() + int64(window)
 		if !s.L.Reserve(&t, v.RuntimeIdentity) {
 			continue
 		}
 		slog.Debug("dispatch", "task", id, "process", t.Target.ProcessID, "score", v.Score)
+		c.Point("T07", "task=%s process=%s score=%v", id, t.Target.ProcessID, v.Score)
+		if tied[v.ProcessID] {
+			f.inflight++
+		}
+		<-f.gate
 		x, err := s.dispatch(ctx, t)
+		f.gate <- struct{}{}
+		if tied[v.ProcessID] {
+			f.inflight--
+		}
 		if err != nil || x.Task.TaskID != id || x.Task.Target != t.Target || !x.ValidAck() || x.Rev == 0 {
+			result = "UNKNOWN"
 			s.L.Mark(id, "DISPATCH_UNKNOWN", "unconfirmed", nil)
 			if tied[v.ProcessID] {
 				f.pending[id] = true
@@ -185,36 +210,39 @@ func (s *Scheduler) Schedule(ctx context.Context, t c.TaskInstance) {
 			}
 			return
 		}
-		if !x.Accepted {
+		if !x.Accepted && (x.Reason == "QUEUE_FULL" || x.Reason == "NO_RESOURCE" || x.Reason == "SCHEDULER_OVERLOADED" || x.Reason == "STALE_RESOURCE") {
 			if l, ok := s.L.(interface{ Retry(c.TaskInstance) bool }); ok && l.Retry(t) {
 				continue
 			}
 		}
 		s.L.Update(x)
+		if x.Accepted {
+			result = "ACCEPTED"
+		}
 		if tied[v.ProcessID] && x.Accepted {
 			f.next++
 		}
 		return
 	}
-	s.L.Mark(id, "FAILED", "NO_RESOURCE", log)
+	s.L.Mark(id, "EXHAUSTED", "", log)
+	return "EXHAUSTED"
 }
 
 // Reconcile uses the same logical dispatcher for every transport. Never redispatch.
 func (s *Scheduler) Reconcile(ctx context.Context) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	pending := make(map[string]int)
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			next := make(map[string]int)
+
 			for _, t := range s.L.Sweep() {
-				attempts := pending[t.TaskID]
-				next[t.TaskID] = attempts + 1
-				if attempts >= 10 {
-					s.L.Mark(t.TaskID, "FAILED", "RESOLVE_TIMEOUT", nil)
+				if t.DeadlineUnixMS != 0 && time.Now().UnixMilli() >= t.DeadlineUnixMS {
+					s.L.Mark(t.TaskID, "UNKNOWN", "RESOLVE_TIMEOUT", nil)
+					slog.Warn("unconfirmed task", "task", t.TaskID)
 					continue
 				}
 				x, e := s.D.Resolve(ctx, t.Target, t.TaskID)
@@ -226,7 +254,7 @@ func (s *Scheduler) Reconcile(ctx context.Context) {
 				}
 				s.L.Update(x)
 			}
-			pending = next
+
 			s.uncertain.Range(func(_, value any) bool {
 				f := value.(*cursor)
 				select {

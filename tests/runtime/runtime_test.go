@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 
 	"fmt"
+	m "github.com/10wvw01/node-scheduler/common/model"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -47,7 +48,7 @@ func TestActor(t *testing.T) {
 		})
 	}}
 	makeMsg := func(code int) ipc.MessageWire {
-		return ipc.MessageWire{MessageID: c.ID(), Pid: &a.PID{ProcessID: "origin"}, Type: fmt.Sprint(code)}
+		return ipc.MessageWire{MessageID: c.ID(), Source: m.SourceContext{ProcessID: "origin"}, Type: fmt.Sprint(code)}
 	}
 	m := makeMsg(0)
 	if adapter.Deliver(m, "wrong").Reason != "PROCESS_OFFLINE" {
@@ -133,7 +134,7 @@ func TestRealPluginDispatchAndResolve(t *testing.T) {
 	}
 	for _, tc := range []struct{ fn, reason string }{{"Corrupt", "ARTIFACT_CORRUPTED"}, {"Invalid", "INVALID_FUNCTION_ABI"}, {"Missing", "FUNCTION_NOT_FOUND"}, {"Fail", "FUNCTION_ERROR"}, {"Crash", "FUNCTION_PANIC"}, {"Pass", ""}} {
 		t.Run(tc.fn, func(t *testing.T) {
-			task := c.TaskInstance{TaskID: c.ID(), AppName: r.App, Target: id, Deadline: timing.Now() + 1e9, FuncName: tc.fn, Definition: c.FunctionDefinition{SO: "test.so", Func: tc.fn, Resource: c.Demand{Cores: 0.1, MB: 1}}, Artifact: c.Artifact{SHA: sha, Platform: c.Local()}, PID: a.PID{ProcessID: "other"}, Ref: a.ObjRef{ID: c.ID() + c.ID(), Type: "Sample"}}
+			task := c.TaskInstance{TaskID: c.ID(), AppName: r.App, Target: id, Deadline: timing.Now() + 1e9, FuncName: tc.fn, Definition: c.FunctionDefinition{SO: "test.so", Func: tc.fn, Resource: c.Demand{Cores: 0.1, MB: 1}}, Artifact: c.Artifact{SHA: sha, Platform: c.Local()}, Source: m.SourceContext{Node: m.NodeRef{NodeID: "n", Epoch: "e"}, RuntimeID: "r", ProcessID: "other"}, Objs: []a.ObjRef{{Bucket: "b", ObjectKey: c.ID(), Type: "Sample"}}}
 			if tc.fn == "Corrupt" {
 				task.Artifact.SHA = strings.Repeat("0", 64)
 			}
@@ -163,7 +164,7 @@ func TestRealPluginDispatchAndResolve(t *testing.T) {
 				t.Fatal(x, e)
 			}
 			conflict := task
-			conflict.PID.ProcessID = "conflict"
+			conflict.Source.ProcessID = "conflict"
 			if e = ipc.Call(ctx, s, sock, ipc.Request("TASK_DISPATCH", r.App, ipc.Task(conflict)), &x); e != nil || x.Reason != "TASK_ID_CONFLICT" {
 				t.Fatal(x, e)
 			}
@@ -197,7 +198,7 @@ func TestAttachAfterBuild(t *testing.T) {
 				}
 			})
 		}}
-		m := ipc.MessageWire{MessageID: c.ID(), Pid: &a.PID{ProcessID: "p"}, Objs: []a.ObjRef{{ID: "r"}}, Attach: attach}
+		m := ipc.MessageWire{MessageID: c.ID(), Source: m.SourceContext{ProcessID: "p"}, Objs: []a.ObjRef{{ObjectKey: "r"}}, Attach: attach}
 		if !ad.Deliver(m, "p").OK || !ad.Deliver(m, "p").OK || builds != 1 {
 			t.Fatal("receipt replay")
 		}

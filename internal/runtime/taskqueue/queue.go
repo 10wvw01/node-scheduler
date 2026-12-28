@@ -20,3 +20,4 @@ func (q Queue) Take(ctx context.Context) (string, bool) {
 		return "", false
 	}
 }
+func (q Queue) Occupancy() int { return len(q) }

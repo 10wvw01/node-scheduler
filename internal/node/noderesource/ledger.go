@@ -47,14 +47,21 @@ func (l *Ledger) Register(runtime string) c.RuntimeIdentity {
 }
 func (l *Ledger) finish(r *taskstate.Record, reason string) {
 	if !r.Done() {
+		if r.State == "EXHAUSTED" {
+			r.State = "FAILED"
+			r.Reason = reason
+			return
+		}
 		r.State = "FAILED"
 		r.Reason = reason
 		r.Finished = l.now()
 	}
-	if p := l.procs[r.Task.Target.RuntimeID]; p != nil {
+	if p := l.procs[r.Task.Target.RuntimeID]; p != nil && p.snap.RuntimeIdentity == r.Task.Target {
 		delete(p.active, r.Task.TaskID)
 	}
-	l.history = append(l.history, r.Task.TaskID)
+	if r.Done() {
+		l.history = append(l.history, r.Task.TaskID)
+	}
 }
 func (l *Ledger) Report(s c.Snapshot) error {
 	l.mu.Lock()
@@ -65,10 +72,14 @@ func (l *Ledger) Report(s c.Snapshot) error {
 		return errors.New("INVALID_EPOCH")
 	}
 	if now-p.last > 1e9 {
+		p.offline = true
 		return errors.New("INVALID_EPOCH")
 	}
 	if s.Sequence <= p.snap.Sequence || s.At < p.snap.At || s.At <= 0 || s.At > now || now-s.At > 2e8 {
 		return errors.New("STALE_RESOURCE")
+	}
+	for _, r := range p.active {
+		r.Reflected = false
 	}
 	for _, x := range s.Active {
 		if r := p.active[x.Task.TaskID]; r != nil && x.Task.Target == s.RuntimeIdentity && x.ValidAck() {
@@ -93,6 +104,7 @@ func (l *Ledger) view(p *process, now int64) c.ProcessResourceView {
 	} else if s.At == 0 || now-s.At > 2e8 {
 		v.State = "STALE"
 	}
+	reported := v.Used.Queue
 	v.Used.Queue = 0
 	for _, r := range p.active {
 		n := r.Task.Definition.Resource.Need()
@@ -106,7 +118,33 @@ func (l *Ledger) view(p *process, now int64) c.ProcessResourceView {
 			v.Used.Queue += n.Queue
 		}
 	}
+	v.Used.Queue = max(reported, v.Used.Queue)
 	v.Available = l.policy.Available(v.Limit, v.Used, v.Committed, v.Pending)
+	for _, g := range s.Groups {
+		var committed, pending c.Budget
+		for _, other := range l.procs {
+			for _, og := range other.snap.Groups {
+				if g.GroupID == og.GroupID {
+					for _, r := range other.active {
+						need := r.Task.Definition.Resource.Need()
+						if r.Reflected {
+							resource.Add(&committed, need)
+						} else {
+							resource.Add(&pending, need)
+						}
+					}
+					break
+				}
+			}
+		}
+		avail := l.policy.Available(g.Limit, g.Used, committed, pending)
+		if g.Limit.CPU > 0 {
+			v.Available.CPU = min(v.Available.CPU, avail.CPU)
+		}
+		if g.Limit.Memory > 0 {
+			v.Available.Memory = min(v.Available.Memory, avail.Memory)
+		}
+	}
 	return v
 }
 func (l *Ledger) Views() (out []c.ProcessResourceView) {
@@ -136,6 +174,10 @@ func (l *Ledger) Mark(id, state, why string, decision []string) {
 	}
 	if decision != nil {
 		r.Decision = decision
+	}
+	if state == "EXHAUSTED" {
+		r.Finished = l.now()
+		l.history = append(l.history, id)
 	}
 	if state == "FAILED" {
 		l.finish(r, why)
@@ -196,7 +238,8 @@ func (l *Ledger) Sweep() (unknown []c.TaskInstance) {
 		if now-p.last > 1e9 {
 			p.offline = true
 			for _, r := range p.active {
-				l.finish(r, "OFFLINE")
+				r.State = "UNKNOWN"
+				r.Reason = "OFFLINE"
 			}
 			if now-p.last > 60e9 {
 				delete(l.procs, k)
@@ -209,7 +252,7 @@ func (l *Ledger) Sweep() (unknown []c.TaskInstance) {
 			}
 		}
 	}
-	for len(l.history) > 0 && (len(l.history) > 10000 || now-l.tasks[l.history[0]].Finished > 600e9) {
+	for len(l.history) > 0 && (now-l.tasks[l.history[0]].Finished > 600e9) {
 		delete(l.tasks, l.history[0])
 		l.history = l.history[1:]
 	}
@@ -231,7 +274,8 @@ func (l *Ledger) Retire(id c.RuntimeIdentity, exit bool) bool {
 	if exit {
 		p.offline = true
 		for _, r := range p.active {
-			l.finish(r, "UNREGISTERED")
+			r.State = "UNKNOWN"
+			r.Reason = "UNREGISTERED"
 		}
 	}
 	return true

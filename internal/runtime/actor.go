@@ -24,7 +24,7 @@ type Adapter struct {
 
 func (a *Adapter) Deliver(m ipc.MessageWire, pid string) ipc.MessageAck {
 	ack := ipc.MessageAck{ID: m.MessageID}
-	if m.Pid == nil || m.Pid.ProcessID != pid || pid == "" || m.MessageID == "" {
+	if m.Source.ProcessID != pid || pid == "" || m.MessageID == "" {
 		ack.Reason = "PROCESS_OFFLINE"
 		return ack
 	}
@@ -70,7 +70,7 @@ func (a *Adapter) invoke(m ipc.MessageWire) (ack ipc.MessageAck) {
 			ack.OK = false
 		}
 	}()
-	msg := api.Message{Pid: m.Pid, Objs: []*api.ObjRef{}}
+	msg := api.Message{Pid: &api.PID{ProcessID: m.Source.ProcessID}, Objs: []*api.ObjRef{}}
 	ack.Reason = "BUILDER_PANIC"
 	v, err := a.Build(m)
 	if err != nil || v == nil {
@@ -84,7 +84,7 @@ func (a *Adapter) invoke(m ipc.MessageWire) (ack ipc.MessageAck) {
 		}
 	}
 	ack.Reason = "ACTOR_PANIC"
-	a.Handler(m.Pid.ProcessID).OnMessage(msg)
+	a.Handler(m.Source.ProcessID).OnMessage(msg)
 	if a.After != nil {
 		a.After(msg, time.Now())
 	}

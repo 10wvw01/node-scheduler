@@ -13,7 +13,7 @@ func TestFrozenABI(t *testing.T) {
 	}
 	var _ func(*taskapi.DataSDK, any) (taskapi.ObjRef, error) = (*taskapi.DataSDK).Put
 	var _ func(*taskapi.DataSDK, *taskapi.ObjRef, any) error = (*taskapi.DataSDK).Get
-	for v, n := range map[reflect.Type]int{reflect.TypeOf(taskapi.ObjRef{}): 2, reflect.TypeOf(taskapi.PID{}): 1, reflect.TypeOf(taskapi.Event{}): 5, reflect.TypeOf(taskapi.Task{}): 4, reflect.TypeOf(taskapi.Message{}): 3} {
+	for v, n := range map[reflect.Type]int{reflect.TypeOf(taskapi.ObjRef{}): 3, reflect.TypeOf(taskapi.PID{}): 1, reflect.TypeOf(taskapi.Event{}): 5, reflect.TypeOf(taskapi.Task{}): 4, reflect.TypeOf(taskapi.Message{}): 3} {
 		if v.NumField() != n {
 			t.Fatal(v)
 		}

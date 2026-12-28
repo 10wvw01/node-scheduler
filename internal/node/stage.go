@@ -2,32 +2,33 @@ package node
 
 import (
 	"context"
-
 	"errors"
 	"github.com/10wvw01/node-scheduler/common/app"
 	"github.com/10wvw01/node-scheduler/common/config"
+	c "github.com/10wvw01/node-scheduler/common/contract"
+	"github.com/10wvw01/node-scheduler/common/ipc"
+	m "github.com/10wvw01/node-scheduler/common/model"
+	a "github.com/10wvw01/node-scheduler/internal/actor"
+	p "github.com/10wvw01/node-scheduler/internal/actor/pb"
 	"github.com/10wvw01/node-scheduler/internal/platform/timing"
+	"google.golang.org/protobuf/proto"
 	"log"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	c "github.com/10wvw01/node-scheduler/common/contract"
-	"github.com/10wvw01/node-scheduler/common/ipc"
 )
 
-// Stager builds and retains complete batches before the subscription ACK.
 type Stager struct {
 	s               config.Service
 	app             *app.App
 	tasks, messages chan Work
-	staged          sync.Map
 	missed          atomic.Uint64
+	batch           sync.Mutex
+	prepare         func(*Work) error
 }
 
-func NewStager(s config.Service, a *app.App) *Stager {
-	return &Stager{s: s, app: a, tasks: make(chan Work, s.Tasks), messages: make(chan Work, s.Messages)}
+func NewStager(s config.Service, app *app.App) *Stager {
+	return &Stager{s: s, app: app, tasks: make(chan Work, s.Tasks), messages: make(chan Work, s.Messages)}
 }
 func (n *Stager) Tasks() <-chan Work    { return n.tasks }
 func (n *Stager) Messages() <-chan Work { return n.messages }
@@ -35,78 +36,116 @@ func (n *Stager) Missed() uint64        { return n.missed.Load() }
 
 type Work struct {
 	gate    <-chan struct{}
-	Owner   ipc.Owner
 	Task    c.TaskInstance
 	Message ipc.MessageWire
+	remote  *p.RemoteTask
+}
+type event struct {
+	ev   ipc.EventDTO
+	gate <-chan struct{}
 }
 
-func (n *Stager) ownership(ctx context.Context, o ipc.Owner, retain bool) error {
-	if o.ID == "" {
-		return nil
-	}
-	kind := "OBJECT_RELEASE"
-	if retain {
-		kind = "OBJECT_RETAIN"
-	}
-	e := ipc.Call(ctx, n.s, n.s.Pool, ipc.Request(kind, n.app.Name, o), nil)
-	if e != nil {
-		log.Printf("%s owner=%s err=%v", kind, o.ID, e)
-	}
-	return e
+func (event) Kind() string { return "EVENT" }
+func (n *Node) event(ctx context.Context, msg a.Message) (a.Message, error) {
+	x := msg.(event)
+	return x, n.Stage(ctx, x.ev, x.gate)
 }
-
-// The subscription goroutine is the sole producer. Once capacity is checked,
-// consumers can only increase available space until this whole batch is staged.
 func (n *Stager) Stage(ctx context.Context, ev ipc.EventDTO, gate <-chan struct{}) error {
-	if ev.AppName != n.app.Name || ev.Type == "" || ev.Pid == nil || ev.Pid.ProcessID == "" || len(ev.Objs) != 1 || ev.Objs[0].Type == "" || len(ev.Objs[0].ID) != 64 || !strings.HasPrefix(ev.Objs[0].ID, ev.PoolEpoch) {
+	if ev.AppName != n.app.Name || ev.Type == "" || !ev.Source.Valid() || len(ev.Objs) != 1 || !ev.Objs[0].Valid() {
 		return errors.New("INVALID_EVENT")
 	}
-	ref := ev.Objs[0]
 	var batch []Work
 	q := n.tasks
-	lease := time.Now().Add(time.Minute).UnixNano()
 	switch ev.Category {
 	case "task":
 		for _, f := range n.app.Functions {
 			if f.Matches(ev.Category, ev.Type) {
-				t := c.TaskInstance{TaskID: c.ID(), AppName: ev.AppName, FuncName: f.Func, Ref: ref, PID: *ev.Pid, Definition: c.FunctionDefinition{SO: f.SO, Func: f.Func, Resource: f.Resource}, Artifact: c.Artifact{Platform: c.Local()}}
-				batch = append(batch, Work{gate: gate, Task: t, Owner: ipc.Owner{Kind: "TASK", ID: t.TaskID, Ref: ref, Until: lease}})
+				t := c.TaskInstance{TaskID: c.ID(), AppName: ev.AppName, FuncName: f.Func, Objs: []m.ObjRef{ev.Objs[0]}, Source: ev.Source, Definition: c.FunctionDefinition{SO: f.SO, Func: f.Func, Resource: f.Resource}, Artifact: c.Artifact{Platform: c.Local()}, DeadlineUnixMS: time.Now().Add(5 * time.Second).UnixMilli()}
+				batch = append(batch, Work{gate: gate, Task: t})
 			}
 		}
 	case "actor":
 		q = n.messages
-		for _, m := range n.app.Messages {
-			if m.Matches(ev.Category, ev.Type) {
-				w := Work{gate: gate, Message: ipc.MessageWire{Capability: ipc.Capability{SO: m.SO, Func: m.Func, Builder: true}, Type: ev.Type, Category: ev.Category, Attach: *m.Attach, MessageID: c.ID(), AppName: ev.AppName, Pid: ev.Pid, Objs: ev.Objs}}
-				// The builder always needs a live reference, even if the Actor receives none.
-				w.Owner = ipc.Owner{Kind: "MESSAGE", ID: w.Message.MessageID, Ref: ref, Until: lease}
-				batch = append(batch, w)
+		for _, f := range n.app.Messages {
+			if f.Matches(ev.Category, ev.Type) {
+				batch = append(batch, Work{gate: gate, Message: ipc.MessageWire{Capability: ipc.Capability{SO: f.SO, Func: f.Func, Builder: true}, Category: ev.Category, Type: ev.Type, Attach: *f.Attach, MessageID: c.ID(), AppName: ev.AppName, Source: ev.Source, Objs: []m.ObjRef{ev.Objs[0]}}})
 			}
 		}
 	default:
-		return errors.New("INVALID_CATEGORY")
+		return errors.New("INVALID_EVENT")
 	}
 	if len(batch) == 0 {
 		n.missed.Add(1)
 		return nil
 	}
+	n.batch.Lock()
+	defer n.batch.Unlock()
 	if len(batch) > cap(q)-len(q) {
 		return errors.New("STAGING_FULL")
 	}
-	for i, w := range batch {
-		if e := n.ownership(ctx, w.Owner, true); e != nil {
-			for _, v := range batch[:i+1] {
-				n.ownership(context.Background(), v.Owner, false)
+	if n.prepare != nil {
+		for i := range batch {
+			if e := n.prepare(&batch[i]); e != nil {
+				return e
 			}
-			return e
 		}
 	}
 	for _, w := range batch {
-		if w.Owner.ID != "" {
-			n.staged.Store(w.Owner.ID, w.Owner)
-		}
 		q <- w
 	}
+	return nil
+}
+func source(s m.SourceContext) *p.SourceContext {
+	return &p.SourceContext{Node: &p.NodeRef{NodeId: s.Node.NodeID, Epoch: s.Node.Epoch}, RuntimeId: s.RuntimeID, ProcessId: s.ProcessID}
+}
+func original(s *p.SourceContext) m.SourceContext {
+	return m.SourceContext{Node: m.NodeRef{NodeID: s.GetNode().GetNodeId(), Epoch: s.GetNode().GetEpoch()}, RuntimeID: s.GetRuntimeId(), ProcessID: s.GetProcessId()}
+}
+func refs(objs []m.ObjRef) (v []*p.ObjRef) {
+	for _, o := range objs {
+		v = append(v, &p.ObjRef{Bucket: o.Bucket, ObjectKey: o.ObjectKey, Type: o.Type})
+	}
+	return
+}
+func objects(objs []*p.ObjRef) (v []m.ObjRef) {
+	for _, o := range objs {
+		v = append(v, m.ObjRef{Bucket: o.GetBucket(), ObjectKey: o.GetObjectKey(), Type: o.GetType()})
+	}
+	return
+}
+func (n *Node) sha(so, fn string, builder bool) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, r := range n.routes {
+		for _, cap := range r.Capabilities {
+			if cap.SO == so && cap.Func == fn && cap.Builder == builder {
+				return cap.SHA
+			}
+		}
+	}
+	return ""
+}
+func (n *Node) prepareWork(w *Work) error {
+	if w.Task.TaskID == "" {
+		msg := &w.Message
+		msg.SHA = n.sha(msg.SO, msg.Func, true)
+		if msg.SHA == "" {
+			return errors.New("INVALID_EVENT")
+		}
+		return nil
+	}
+	t := &w.Task
+	t.Artifact.SHA = n.sha(t.Definition.SO, t.FuncName, false)
+	if t.Artifact.SHA == "" {
+		return errors.New("INVALID_EVENT")
+	}
+	limit := n.table.Scheduling.Hops
+	if limit == 0 {
+		limit = uint32(len(n.table.Members(true)))
+	}
+	route := &p.RoutingContext{Origin: n.self, Previous: n.self, VisitedNodes: []string{n.self.NodeId}, MaxHops: limit}
+	w.remote = &p.RemoteTask{TaskId: t.TaskID, AppName: t.AppName, SoName: t.Definition.SO, FuncName: t.FuncName, ConfigDigest: n.app.SHA, ArtifactSha256: t.Artifact.SHA, Resource: demand(t.Definition.Resource.Need()), Objs: refs(t.Objs), Source: source(t.Source), Route: route, DeadlineUnixMs: t.DeadlineUnixMS}
+	c.Point("T03", "task=%s input=%s max_hops=%d", t.TaskID, t.Objs[0].ObjectKey, limit)
 	return nil
 }
 func (n *Node) worker(ctx context.Context, q <-chan Work) {
@@ -115,100 +154,71 @@ func (n *Node) worker(ctx context.Context, q <-chan Work) {
 		case <-ctx.Done():
 			return
 		case w := <-q:
-			select {
-			case <-ctx.Done():
-				return
-			case <-w.gate:
+			if w.gate != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-w.gate:
+				}
 			}
+			n.busy.Add(1)
 			if w.Task.TaskID != "" {
 				w.Task.T[7] = timing.Now()
-				n.scheduler.Schedule(ctx, w.Task)
-				n.staged.Delete(w.Owner.ID)
-				n.pending.Store(w.Task.TaskID, w.Owner)
+				n.schedule(ctx, w)
 			} else {
 				e := n.deliver(ctx, w.Message)
-				log.Printf("message=%s pid=%s result=%v", w.Message.MessageID, w.Message.Pid.ProcessID, e)
-				n.staged.Delete(w.Owner.ID)
-				n.ownership(ctx, w.Owner, false)
+				log.Printf("callback=%s output=%s source=%+v result=%v", w.Message.MessageID, w.Message.Objs[0].ObjectKey, w.Message.Source, e)
 			}
+			n.busy.Add(-1)
 		}
 	}
 }
-func (n *Node) deliver(ctx context.Context, m ipc.MessageWire) error {
-	var last error
-	for i := 0; i <= n.s.Retries; i++ {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(100 * time.Millisecond):
-			}
+func (n *Node) deliver(ctx context.Context, msg ipc.MessageWire) error {
+	to := source(msg.Source).Node
+	if to.NodeId != n.self.NodeId {
+		cb := &p.Callback{MessageId: msg.MessageID, SoName: msg.SO, FuncName: msg.Func, ArtifactSha256: msg.SHA, AttachObjs: msg.Attach, Event: &p.EventDTO{AppName: msg.AppName, Category: msg.Category, Type: msg.Type, Objs: refs(msg.Objs), Source: source(msg.Source)}}
+		v, e := n.request(ctx, to, "Task.Callback", cb)
+		if e != nil {
+			return e
 		}
-		last = errors.New("PROCESS_OFFLINE")
-		for _, v := range n.ledger.Views() {
-			if v.ProcessID == m.Pid.ProcessID && v.State == "READY" {
-				m.SHA = n.digest(v.RuntimeIdentity, m.SO, m.Func, true)
-				if m.SHA == "" {
-					return errors.New("CAPABILITY_MISMATCH")
-				}
-				var ack ipc.MessageAck
-				attempt, cancel := context.WithTimeout(ctx, n.s.Message)
-				last = ipc.Call(attempt, n.s, n.endpoint(v.RuntimeIdentity), ipc.Request("MESSAGE_DELIVER", m.AppName, m), &ack)
-				cancel()
-				if last == nil && ack.ID == m.MessageID {
-					if ack.OK {
-						return nil
-					}
-					return errors.New(ack.Reason)
-				}
-				if last == nil {
-					last = errors.New("INVALID_RESPONSE")
-				}
-				break
-			}
+		ack := v.(*p.MessageAck)
+		if ack.MessageId != msg.MessageID {
+			return errors.New("INVALID_RESPONSE")
+		}
+		if ack.Code != "OK" {
+			return errors.New(ack.Code)
+		}
+		return nil
+	}
+	c.Point("T15", "message=%s output=%s", msg.MessageID, msg.Objs[0].ObjectKey)
+	if !proto.Equal(to, n.self) {
+		return errors.New("SOURCE_GONE")
+	}
+	id := c.RuntimeIdentity{SchedulerEpoch: to.Epoch, RuntimeID: msg.Source.RuntimeID, ProcessID: msg.Source.ProcessID}
+	valid := false
+	for _, rule := range n.app.Messages {
+		if rule.Matches(msg.Category, msg.Type) && rule.SO == msg.SO && rule.Func == msg.Func && *rule.Attach == msg.Attach {
+			valid = true
 		}
 	}
-	return last
-}
-func (n *Node) settle(ctx context.Context) {
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			n.staged.Range(func(k, v any) bool {
-				o := v.(ipc.Owner)
-				if time.Until(time.Unix(0, o.Until)) < 30*time.Second {
-					o.Until = time.Now().Add(time.Minute).UnixNano()
-					if n.ownership(ctx, o, true) == nil && !n.staged.CompareAndSwap(k, v, o) {
-						if o.Kind == "MESSAGE" {
-							n.ownership(ctx, o, false)
-						}
-					}
-				}
-				return true
-			})
-			n.pending.Range(func(k, v any) bool {
-				id := k.(string)
-				o := v.(ipc.Owner)
-				records := n.ledger.Tasks("", id)
-				if len(records) == 0 || records[0].Done() {
-					if len(records) > 0 {
-						r := records[0]
-						log.Printf("terminal=%s state=%s reason=%s decision=%v", id, r.State, r.Reason, r.Decision)
-					}
-					n.ownership(ctx, o, false)
-					n.pending.Delete(id)
-				} else if time.Until(time.Unix(0, o.Until)) < 30*time.Second {
-					o.Until = time.Now().Add(time.Minute).UnixNano()
-					if n.ownership(ctx, o, true) == nil {
-						n.pending.Store(k, o)
-					}
-				}
-				return true
-			})
-		}
+	endpoint := n.endpoint(id)
+	if endpoint == "" {
+		return errors.New("SOURCE_GONE")
 	}
+	if !valid || msg.SHA == "" || msg.SHA != n.digest(id, msg.SO, msg.Func, true) {
+		return errors.New("INVALID_MESSAGE")
+	}
+	var ack ipc.MessageAck
+	ctx, cancel := context.WithTimeout(ctx, n.s.Message)
+	defer cancel()
+	if e := ipc.Call(ctx, n.s, endpoint, ipc.Request("MESSAGE_DELIVER", msg.AppName, msg), &ack); e != nil {
+		return e
+	}
+	if ack.ID != msg.MessageID {
+		return errors.New("INVALID_RESPONSE")
+	}
+	if !ack.OK {
+		return errors.New(ack.Reason)
+	}
+	return nil
 }

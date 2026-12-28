@@ -7,6 +7,7 @@ import (
 	"github.com/10wvw01/node-scheduler/internal/resource"
 	"github.com/10wvw01/node-scheduler/internal/runtime/manager"
 	"github.com/10wvw01/node-scheduler/internal/runtime/taskqueue"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -46,7 +47,7 @@ func TestProbeAndQueue(t *testing.T) {
 	x.Deadline = timing.Now() + 1e9
 	x.TaskID = "1"
 	one := r.Receive(x, false)
-	if !one.Accepted || one != r.Receive(x, false) {
+	if !one.Accepted || !reflect.DeepEqual(one, r.Receive(x, false)) {
 		t.Fatal(one)
 	}
 	x.TaskID = "2"

@@ -170,7 +170,7 @@ func TestTieAndExit(t *testing.T) {
 			l.Update(r.DispatchResult)
 		} else {
 			l.Retire(r.Task.Target, true)
-			if l.Tasks("", x.TaskID)[0].State != "FAILED" {
+			if l.Tasks("", x.TaskID)[0].State != "UNKNOWN" {
 				t.Fatal("exit")
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"github.com/10wvw01/node-scheduler/internal/platform/timing"
 	"github.com/10wvw01/node-scheduler/internal/resource"
 	"log"
+	"slices"
 	"sync"
 	"time"
 )
@@ -60,7 +61,7 @@ func (r *Runtime) Receive(t c.TaskInstance, resolve bool) c.DispatchResult {
 		return x
 	}
 	if old, ok := r.lookup(t.TaskID); ok {
-		if old.Task.Target != t.Target || old.Task.AppName != t.AppName || old.Task.PID != t.PID || old.Task.Ref != t.Ref || old.Task.Definition != t.Definition || old.Task.Artifact != t.Artifact {
+		if old.Task.Target != t.Target || old.Task.AppName != t.AppName || old.Task.Source != t.Source || !slices.Equal(old.Task.Objs, t.Objs) || old.Task.Definition != t.Definition || old.Task.Artifact != t.Artifact {
 			x.Reason = "TASK_ID_CONFLICT"
 			return x
 		}
@@ -203,6 +204,9 @@ func (r *Runtime) Run(ctx context.Context) {
 			} else if !x.Done() {
 				s.Busy++
 			}
+		}
+		if q, ok := r.Q.(interface{ Occupancy() int }); ok {
+			s.Used.Queue = max(s.Used.Queue, int64(q.Occupancy()))
 		}
 		r.snap = s
 		r.snap.Active = nil
