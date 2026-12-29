@@ -18,3 +18,5 @@
 
 ## Kafka/统一 Actor 改造（V2.2 开发分支）
 设置 `KAFKA_BROKERS`、`KAFKA_EVENT_TOPIC`（默认 pool-events-<node_id>），由 Kafka consumer group 消费 Data Pool 事件。每节点一个命名 Actor，远程 Protobuf 协议保持不变，但 PID 名称变化，不能与 V2.1 混部。Kafka offset 在事件进入内存 staging 后提交，不代表任务完成；崩溃窗口仍存在，非 exactly-once。使用三仓 go.work 联合构建。
+
+收到不确定的 Actor 入队结果时停止调度器并记录 Kafka offset，避免在进程内盲目重复投递；重启前需要核对任务状态。消费记录中的 object type/category/type 必须符合 app.json。

@@ -204,6 +204,7 @@ func (n *Node) Run(ctx context.Context) error {
 		e := n.subscribe(ctx)
 		n.ready.Store(false)
 		log.Printf("subscription ended: %v", e)
+		if errors.Is(e, errKafkaUncertain) { return e }
 		select {
 		case <-ctx.Done():
 			return nil

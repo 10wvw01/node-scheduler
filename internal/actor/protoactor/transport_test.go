@@ -20,8 +20,8 @@ func TestCodecPID(t *testing.T) {
 	tr := Transport{cache: map[key]*actor.PID{}}
 	old := &p.NodeRef{NodeId: "a", Epoch: "old"}
 	next := &p.NodeRef{NodeId: "a", Epoch: "next"}
-	one := tr.pid(old, "host:1", a.Task)
-	if one != tr.pid(old, "host:1", a.Task) || one == tr.pid(next, "host:1", a.Task) || len(tr.cache) != 1 {
+	one := tr.pid(old, "host:1", schedulerActorName)
+	if one != tr.pid(old, "host:1", schedulerActorName) || one == tr.pid(next, "host:1", schedulerActorName) || len(tr.cache) != 1 {
 		t.Fatal("PID invalidation")
 	}
 	msg := &p.ResolveReply{Ack: &p.HandoffAck{TaskId: "t", AttemptId: "1", State: "TAKEN"}, Next: next, NextAttemptId: "2"}
@@ -93,6 +93,12 @@ func TestRemote(t *testing.T) {
 			if m.Kind() == "EVENT" {
 				return m, nil
 			}
+			if m.Kind() == "Discovery.Sync" {
+				return a.Packet{Name: "Sync", Body: &p.Sync{}}, nil
+			}
+			if m.Kind() == "Resource.Report" {
+				return nil, nil
+			}
 			q := m.(a.Packet).Body.(*p.Resolve)
 			switch q.TaskId {
 			case "panic":
@@ -125,6 +131,15 @@ func TestRemote(t *testing.T) {
 	if _, e := x.Request(ctx, a.Address{NodeID: "b", ActorName: a.Event}, a.Packet{Name: "EVENT"}); e == nil {
 		t.Fatal("remote event")
 	}
+	if _, e := x.Request(ctx, a.Address{NodeID: "a", ActorName: a.Event}, a.Packet{Name: "EVENT"}); e != nil {
+		t.Fatal("local event", e)
+	}
+	discoverCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	if _, e := x.Request(discoverCtx, a.Address{NodeID: "b", ActorName: a.Discovery}, a.Packet{Name: "Discovery.Sync", To: y.Self, Body: &p.Sync{}}); e != nil {
+		cancel()
+		t.Fatal("discovery", e)
+	}
+	cancel()
 	request := func(id string, d time.Duration) error {
 		ctx, cancel := context.WithTimeout(ctx, d)
 		defer cancel()
@@ -144,5 +159,13 @@ func TestRemote(t *testing.T) {
 	}
 	if e := request("recover", time.Second); e != nil {
 		t.Fatal(e)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if len(x.cache) != 1 {
+		t.Fatal("expected a single physical remote PID", x.cache)
+	}
+	for k := range x.cache {
+		if k.name != schedulerActorName { t.Fatal("unexpected actor PID", k) }
 	}
 }

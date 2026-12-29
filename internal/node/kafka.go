@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	aapi "github.com/10wvw01/node-scheduler/internal/actor"
 	"github.com/segmentio/kafka-go"
 )
+
+var errKafkaUncertain = errors.New("KAFKA_EVENT_OUTCOME_UNCERTAIN")
 
 type kafkaEvent struct {
 	Version string       `json:"version"`
@@ -60,7 +63,7 @@ func (n *Node) subscribe(ctx context.Context) error {
 			x.RequestID == "" || string(msg.Key) != x.RequestID ||
 			x.ConfigDigest != n.app.SHA || x.Event.AppName != n.app.Name ||
 			len(x.Event.Objs) != 1 || !x.Event.Objs[0].Valid() ||
-			!x.Event.Source.Valid() {
+			!x.Event.Source.Valid() || !n.matchesObjectEvent(x.Event) {
 			log.Printf("kafka invalid event topic=%s partition=%d offset=%d", msg.Topic, msg.Partition, msg.Offset)
 		} else {
 			// Runtime registration depends on scheduler readiness. Do not stage
@@ -84,7 +87,7 @@ func (n *Node) subscribe(ctx context.Context) error {
 				if err.Error() != "STAGING_FULL" {
 					// A timed-out actor request has an uncertain outcome. Do not
 					// blindly re-stage it in this process.
-					return err
+					return fmt.Errorf("%w: request=%s offset=%d: %v", errKafkaUncertain, x.RequestID, msg.Offset, err)
 				}
 				if !kafkaPause(ctx) { return ctx.Err() }
 			}
@@ -101,6 +104,17 @@ func (n *Node) subscribe(ctx context.Context) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// The event must match the canonical app configuration, not just its digest.
+func (n *Node) matchesObjectEvent(ev ipc.EventDTO) bool {
+	if len(ev.Objs) != 1 { return false }
+	for _, obj := range n.app.Objects {
+		if obj.Type == ev.Objs[0].Type && obj.Event.Category == ev.Category && obj.Event.Type == ev.Type {
+			return true
+		}
+	}
+	return false
 }
 
 func kafkaPause(ctx context.Context) bool {
