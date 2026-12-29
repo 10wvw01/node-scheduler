@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"github.com/10wvw01/node-scheduler/common/app"
 	"github.com/10wvw01/node-scheduler/common/config"
 	c "github.com/10wvw01/node-scheduler/common/contract"
 	"github.com/10wvw01/node-scheduler/common/ipc"
-	aapi "github.com/10wvw01/node-scheduler/internal/actor"
 	"github.com/10wvw01/node-scheduler/internal/node/noderesource"
 	"github.com/10wvw01/node-scheduler/internal/node/scheduler"
 	"github.com/10wvw01/node-scheduler/internal/node/scheduler/scoring"
@@ -214,58 +212,6 @@ func (n *Node) Run(ctx context.Context) error {
 	}
 	return nil
 }
-func (n *Node) subscribe(ctx context.Context) error {
-	s := n.s
-	a := n.app
-	var h ipc.PoolHello
-	if e := ipc.Call(ctx, s, s.Pool, ipc.Request("DP_HELLO", a.Name, ipc.PoolHello{SHA: a.SHA}), &h); e != nil {
-		return e
-	}
-	l, e := ipc.Dial(ctx, s, s.Pool)
-	if e != nil {
-		return e
-	}
-	defer l.Close()
-	stop := context.AfterFunc(ctx, func() { l.Close() })
-	defer stop()
-	l.SetDeadline(time.Now().Add(s.RPC))
-	if e = l.Exchange(ipc.Request("SUBSCRIBE_EVENTS", a.Name, ipc.PoolHello{SHA: a.SHA}), &h); e != nil {
-		return e
-	}
-	if h.SHA != a.SHA || !h.Subscribed || h.App != a.Name {
-		return fmt.Errorf("APP_CONFIG_MISMATCH")
-	}
-	l.SetDeadline(time.Time{})
-	n.ready.Store(true)
-	log.Print("subscribed")
-	for {
-		f, e := l.ReadFrame()
-		if e != nil {
-			return e
-		}
-		start := time.Now()
-		var ev ipc.EventDTO
-		if f.Type != "EVENT" || f.RequestID == "" || f.AppName != a.Name || f.Decode(&ev) != nil || len(ev.Objs) != 1 {
-			return errors.New("INVALID_EVENT")
-		}
-		gate := make(chan struct{})
-		eventCtx, cancel := context.WithTimeout(ctx, s.Event)
-		c.Point("T02", "category=%s key=%s", ev.Category, ev.Objs[0].ObjectKey)
-		_, e = n.transport.Request(eventCtx, aapi.Address{NodeID: n.self.NodeId, ActorName: aapi.Event}, event{ev, gate})
-		cancel()
-		ack := ipc.EventAckDTO{Category: ev.Category, Type: ev.Type, ObjRef: ev.Objs[0], Accepted: e == nil}
-		if e != nil {
-			ack.Code = e.Error()
-		}
-		l.SetWriteDeadline(start.Add(s.Event))
-		e = l.WriteFrame(f.Reply(ack, nil))
-		close(gate)
-		if e != nil {
-			return e
-		}
-	}
-}
-
 func (n *Node) required() (out []ipc.Capability) {
 	for _, v := range n.app.Functions {
 		out = append(out, ipc.Capability{SO: v.SO, Func: v.Func})

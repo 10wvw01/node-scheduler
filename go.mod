@@ -5,6 +5,7 @@ go 1.24.0
 toolchain go1.24.13
 
 require (
+	github.com/segmentio/kafka-go v0.4.49
 	github.com/10wvw01/data-pool v0.0.0-20261228003617-9344ecbb2a46
 	github.com/10wvw01/node-scheduler/common v0.0.0-20261228003322-069afaae12c7
 	github.com/asynkron/protoactor-go v0.0.0-20250811172452-bf7e35c78401

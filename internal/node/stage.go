@@ -80,6 +80,9 @@ func (n *Stager) Stage(ctx context.Context, ev ipc.EventDTO, gate <-chan struct{
 	}
 	n.batch.Lock()
 	defer n.batch.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(batch) > cap(q)-len(q) {
 		return errors.New("STAGING_FULL")
 	}

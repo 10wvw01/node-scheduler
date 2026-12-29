@@ -72,43 +72,58 @@ func (t *Transport) Start(ctx context.Context) (err error) {
 		}
 	}()
 	t.remote.Start()
-	// Local named actors are addressed directly. No remote kind or remote activation is needed.
-	for name, h := range t.handlers {
-		_, e := t.sys.Root.SpawnNamed(actor.PropsFromFunc(func(ac actor.Context) {
-			from := ac.Sender()
-			switch msg := ac.Message().(type) {
-			case local:
-				if name == a.Event {
-					v, e := h(ctx, msg.Message)
-					ac.Respond(result{v, e})
-				}
-			case *pb.Envelope:
-				if name == a.Event {
-					return
-				}
-				run := func() {
-					reply := t.handle(ctx, name, h, msg)
-					if from != nil && reply != nil {
-						faultReply(reply.Kind, func() { t.sys.Root.Send(from, reply) })
-					}
-				}
-				// Status verification and callback delivery may perform network I/O.
-				if msg.Kind == "Task.Accepted" || msg.Kind == "Task.Completed" || msg.Kind == "Task.Callback" {
-					go run()
-				} else {
-					run()
+	// One physical actor per scheduler; logical handlers remain separate modules.
+	_, e = t.sys.Root.SpawnNamed(actor.PropsFromFunc(func(ac actor.Context) {
+		from := ac.Sender()
+		switch msg := ac.Message().(type) {
+		case local:
+			if msg.ctx.Err() != nil {
+				ac.Respond(result{nil, msg.ctx.Err()})
+				return
+			}
+			v, err := t.handlers[a.Event](msg.ctx, msg.Message)
+			ac.Respond(result{v, err})
+		case *pb.Envelope:
+			// The protobuf kind identifies the logical handler, not a remote PID.
+			var name string
+			switch a.Protocol[msg.Kind].Actor {
+			case a.Task:
+				name = a.Task
+			case a.Resource:
+				name = a.Resource
+			case a.Discovery:
+				name = a.Discovery
+			default:
+				return
+			}
+			run := func() {
+				reply := t.handle(ctx, name, t.handlers[name], msg)
+				if from != nil && reply != nil {
+					faultReply(reply.Kind, func() { t.sys.Root.Send(from, reply) })
 				}
 			}
-		}), name)
-		if e != nil {
-			t.Stop(ctx)
-			return e
+			// Preserve the asynchronous I/O paths to avoid blocking the shared mailbox.
+			switch msg.Kind {
+			case "Task.Accepted", "Task.Completed", "Task.Callback":
+				go run()
+			default:
+				run()
+			}
 		}
+	}), schedulerActorName)
+	if e != nil {
+		t.Stop(ctx)
+		return e
 	}
 	return nil
 }
 
-type local struct{ a.Message }
+const schedulerActorName = "scheduler-actor"
+
+type local struct {
+	a.Message
+	ctx context.Context
+}
 type result struct {
 	msg a.Message
 	err error
@@ -199,7 +214,7 @@ func (t *Transport) call(ctx context.Context, d a.Address, m a.Message, wait boo
 		if d.NodeID != t.Self.NodeId || !wait {
 			return nil, errors.New("LOCAL_ONLY")
 		}
-		v, e := t.sys.Root.RequestFuture(actor.NewPID(t.sys.Address(), a.Event), local{m}, timeout).Result()
+		v, e := t.sys.Root.RequestFuture(actor.NewPID(t.sys.Address(), schedulerActorName), local{m, ctx}, timeout).Result()
 		if e != nil {
 			return nil, e
 		}
@@ -224,7 +239,7 @@ func (t *Transport) call(ctx context.Context, d a.Address, m a.Message, wait boo
 		return nil, e
 	}
 	env := &pb.Envelope{Version: "2.0", Kind: p.Name, RequestId: c.ID(), Sender: t.Self, TargetId: to.GetNodeId(), TargetEpoch: to.GetEpoch(), Payload: b}
-	pid := t.pid(to, addr, d.ActorName)
+	pid := t.pid(to, addr, schedulerActorName)
 	if !wait {
 		t.sys.Root.Send(pid, env)
 		return nil, nil
