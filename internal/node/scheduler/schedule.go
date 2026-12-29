@@ -211,6 +211,7 @@ func (s *Scheduler) ScheduleLocal(ctx context.Context, t c.TaskInstance) (result
 			return
 		}
 		if !x.Accepted && (x.Reason == "QUEUE_FULL" || x.Reason == "NO_RESOURCE" || x.Reason == "SCHEDULER_OVERLOADED" || x.Reason == "STALE_RESOURCE") {
+			slog.Warn("dispatch rejected", "task", id, "reason", x.Reason)
 			if l, ok := s.L.(interface{ Retry(c.TaskInstance) bool }); ok && l.Retry(t) {
 				continue
 			}

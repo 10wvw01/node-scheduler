@@ -43,6 +43,9 @@ func New(s config.Service) (*Node, error) {
 	if e != nil {
 		return nil, e
 	}
+	if err := validateStaging(s, a); err != nil {
+		return nil, err
+	}
 	n := &Node{Stager: NewStager(s, a), ledger: noderesource.New(resource.Standard()), routes: map[string]route{}}
 	n.scheduler = &scheduler.Scheduler{L: n.ledger, D: n, S: scoring.Default{}, Limits: s.Limits}
 	log.Printf("app=%s config_sha256=%s scheduler_epoch=%s", a.Name, a.SHA, n.ledger.Epoch())
@@ -61,11 +64,13 @@ func (n *Node) handle(_ ipc.Link, f ipc.Frame) (any, error) {
 		if f.Decode(&reg) != nil || reg.ID == "" || filepath.Base(reg.ID) != reg.ID || reg.Instance == "" || reg.Platform != c.Local() || reg.Workers <= 0 || reg.Capacity <= 0 || filepath.Dir(reg.Endpoint) != n.s.Dir+"/runtime" || filepath.Clean(reg.Endpoint) != reg.Endpoint {
 			return nil, bad
 		}
+		// Registration publishes the manifest and the route together with respect
+		// to sha(), including when Kafka already has pending records.
+		n.mu.Lock()
+		defer n.mu.Unlock()
 		if !n.accepts(reg.Capabilities) || !n.manifest(reg.Capabilities) {
 			return nil, errors.New("CAPABILITY_MISMATCH")
 		}
-		n.mu.Lock()
-		defer n.mu.Unlock()
 		if old, ok := n.routes[reg.ID]; ok && old.Instance != reg.Instance {
 			for _, v := range n.ledger.Views() {
 				if v.RuntimeIdentity == old.id && v.State != "OFFLINE" {
@@ -204,7 +209,9 @@ func (n *Node) Run(ctx context.Context) error {
 		e := n.subscribe(ctx)
 		n.ready.Store(false)
 		log.Printf("subscription ended: %v", e)
-		if errors.Is(e, errKafkaUncertain) { return e }
+		if errors.Is(e, errKafkaUncertain) {
+			return e
+		}
 		select {
 		case <-ctx.Done():
 			return nil

@@ -40,6 +40,14 @@ func TestProbeAndQueue(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no sample")
 	}
+	// Report sends its sample before Run marks the runtime ready.
+	deadline := time.Now().Add(time.Second)
+	for !r.Ready() {
+		if time.Now().After(deadline) {
+			t.Fatal("runtime not ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	var x c.TaskInstance
 	x.Target = s.RuntimeIdentity
 	x.Definition.Resource = c.Demand{Cores: .2, MB: 32}

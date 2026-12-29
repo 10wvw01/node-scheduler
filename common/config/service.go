@@ -64,7 +64,7 @@ func Read() Service {
 			log.Fatal("invalid socket path")
 		}
 	}
-	log.Printf("v2.1 commit=%s %s %s/%s %+v", Commit, runtime.Version(), runtime.GOOS, runtime.GOARCH, s)
+	log.Printf("v2.2 commit=%s %s %s/%s %+v", Commit, runtime.Version(), runtime.GOOS, runtime.GOARCH, s)
 	return s
 }
 func Health(ctx context.Context, ready func() bool) {

@@ -7,7 +7,7 @@ import (
 
 var base = time.Now()
 
-// Point timestamps are relative to one process only.
+// ns is process-relative. unix_ns supports correlation on a shared host.
 func Point(label, fields string, args ...any) {
-	log.Printf("point="+label+" ns=%d "+fields, append([]any{time.Since(base).Nanoseconds()}, args...)...)
+	log.Printf("point="+label+" ns=%d unix_ns=%d "+fields, append([]any{time.Since(base).Nanoseconds(), time.Now().UnixNano()}, args...)...)
 }

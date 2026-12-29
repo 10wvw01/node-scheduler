@@ -19,10 +19,10 @@ import (
 var errKafkaUncertain = errors.New("KAFKA_EVENT_OUTCOME_UNCERTAIN")
 
 type kafkaEvent struct {
-	Version string       `json:"version"`
-	RequestID string     `json:"request_id"`
-	ConfigDigest string  `json:"config_digest"`
-	Event ipc.EventDTO   `json:"event"`
+	Version      string       `json:"version"`
+	RequestID    string       `json:"request_id"`
+	ConfigDigest string       `json:"config_digest"`
+	Event        ipc.EventDTO `json:"event"`
 }
 
 func (n *Node) subscribe(ctx context.Context) error {
@@ -69,15 +69,19 @@ func (n *Node) subscribe(ctx context.Context) error {
 			// Runtime registration depends on scheduler readiness. Do not stage
 			// until the local capability manifest exists.
 			for n.table.Self() == nil {
-				if !kafkaPause(ctx) { return ctx.Err() }
+				if !kafkaPause(ctx) {
+					return ctx.Err()
+				}
 			}
 			for {
-				if ctx.Err() != nil { return ctx.Err() }
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				gate := make(chan struct{})
 				c.Point("T02", "category=%s key=%s", x.Event.Category, x.Event.Objs[0].ObjectKey)
 				// No short Event ACK timeout: Kafka already acknowledged storage.
 				call, stop := context.WithTimeout(ctx, 30*time.Second)
-				_, err = n.transport.Request(call, aapi.Address{NodeID:n.self.NodeId, ActorName:aapi.Event}, event{x.Event, gate})
+				_, err = n.transport.Request(call, aapi.Address{NodeID: n.self.NodeId, ActorName: aapi.Event}, event{x.Event, gate})
 				stop()
 				close(gate)
 				if err == nil {
@@ -89,7 +93,10 @@ func (n *Node) subscribe(ctx context.Context) error {
 					// blindly re-stage it in this process.
 					return fmt.Errorf("%w: request=%s offset=%d: %v", errKafkaUncertain, x.RequestID, msg.Offset, err)
 				}
-				if !kafkaPause(ctx) { return ctx.Err() }
+				log.Printf("STAGING_FULL request=%s offset=%d", x.RequestID, msg.Offset)
+				if !kafkaPause(ctx) {
+					return ctx.Err()
+				}
 			}
 		}
 		// Commit only after staging (or an explicitly logged malformed record).
@@ -98,9 +105,13 @@ func (n *Node) subscribe(ctx context.Context) error {
 			call, stop := context.WithTimeout(ctx, n.s.RPC)
 			err = reader.CommitMessages(call, msg)
 			stop()
-			if err == nil { break }
+			if err == nil {
+				break
+			}
 			log.Printf("kafka commit offset=%d error=%v", msg.Offset, err)
-			if !kafkaPause(ctx) { return ctx.Err() }
+			if !kafkaPause(ctx) {
+				return ctx.Err()
+			}
 		}
 	}
 	return ctx.Err()
@@ -108,7 +119,9 @@ func (n *Node) subscribe(ctx context.Context) error {
 
 // The event must match the canonical app configuration, not just its digest.
 func (n *Node) matchesObjectEvent(ev ipc.EventDTO) bool {
-	if len(ev.Objs) != 1 { return false }
+	if len(ev.Objs) != 1 {
+		return false
+	}
 	for _, obj := range n.app.Objects {
 		if obj.Type == ev.Objs[0].Type && obj.Event.Category == ev.Category && obj.Event.Type == ev.Type {
 			return true
@@ -119,7 +132,9 @@ func (n *Node) matchesObjectEvent(ev ipc.EventDTO) bool {
 
 func kafkaPause(ctx context.Context) bool {
 	select {
-	case <-ctx.Done(): return false
-	case <-time.After(100*time.Millisecond): return true
+	case <-ctx.Done():
+		return false
+	case <-time.After(100 * time.Millisecond):
+		return true
 	}
 }

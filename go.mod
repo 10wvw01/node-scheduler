@@ -5,10 +5,10 @@ go 1.24.0
 toolchain go1.24.13
 
 require (
-	github.com/segmentio/kafka-go v0.4.49
-	github.com/10wvw01/data-pool v0.0.0-20261228003617-9344ecbb2a46
+	github.com/10wvw01/data-pool v0.0.0-20261229152921-cdd6cb807a3d
 	github.com/10wvw01/node-scheduler/common v0.0.0-20261228003322-069afaae12c7
 	github.com/asynkron/protoactor-go v0.0.0-20250811172452-bf7e35c78401
+	github.com/segmentio/kafka-go v0.4.49
 	google.golang.org/protobuf v1.36.7
 )
 
@@ -22,10 +22,12 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	github.com/klauspost/compress v1.18.0 // indirect
 	github.com/lithammer/shortuuid/v4 v4.2.0 // indirect
 	github.com/lmittmann/tint v1.1.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/orcaman/concurrent-map v1.0.0 // indirect
+	github.com/pierrec/lz4/v4 v4.1.15 // indirect
 	github.com/prometheus/client_golang v1.23.0 // indirect
 	github.com/prometheus/client_model v0.6.2 // indirect
 	github.com/prometheus/common v0.65.0 // indirect
@@ -45,3 +47,7 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20250804133106-a7a43d27e69b // indirect
 	google.golang.org/grpc v1.74.0 // indirect
 )
+
+replace github.com/10wvw01/node-scheduler/common => ../node-scheduler/common
+
+replace github.com/10wvw01/data-pool => ../data-pool

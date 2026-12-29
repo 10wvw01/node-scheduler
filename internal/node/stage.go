@@ -27,6 +27,33 @@ type Stager struct {
 	prepare         func(*Work) error
 }
 
+// Each input is staged atomically. A batch larger than the entire queue
+// can never succeed, even after every worker becomes idle.
+func validateStaging(s config.Service, a *app.App) error {
+	for _, obj := range a.Objects {
+		ev := obj.Event
+		count, limit := 0, s.Tasks
+		if ev.Category == "task" {
+			for _, f := range a.Functions {
+				if f.Matches(ev.Category, ev.Type) {
+					count++
+				}
+			}
+		} else {
+			limit = s.Messages
+			for _, f := range a.Messages {
+				if f.Matches(ev.Category, ev.Type) {
+					count++
+				}
+			}
+		}
+		if count > limit {
+			return errors.New("STAGING_CAPACITY_TOO_SMALL: " + obj.Type)
+		}
+	}
+	return nil
+}
+
 func NewStager(s config.Service, app *app.App) *Stager {
 	return &Stager{s: s, app: app, tasks: make(chan Work, s.Tasks), messages: make(chan Work, s.Messages)}
 }
